@@ -386,7 +386,7 @@ function isResupplyHex(g: Game, side: Side, u: Unit, t: Tile): boolean {
   const airport = airportAt(g, t);
   const onOwnedTown = !!town && town.owner === side;
   const onOwnedAirport = !!airport && !town && airport.owner === side;
-  if (def.fighter) return onOwnedAirport;
+  if (def.airport) return onOwnedAirport;
   return def.domain === 'air' ? onOwnedTown || onOwnedAirport : onOwnedTown;
 }
 

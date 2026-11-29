@@ -108,7 +108,7 @@ export function resupplyOnOwnedTowns(g: Game, side: Side): void {
     // town と同一ヘックスの空港は空港として扱わない(town優先)
     const onOwnedAirport = !!airport && !town && airport.owner === side;
     // 戦闘機は空港でのみ補充。その他の航空(ヘリ等)は town でも空港でも可。地上は town のみ(空港では何も起きない)
-    const canRefill = def.fighter
+    const canRefill = def.airport
       ? onOwnedAirport
       : def.domain === 'air' ? (onOwnedTown || onOwnedAirport) : onOwnedTown;
     if (!canRefill) continue;

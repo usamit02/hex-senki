@@ -216,6 +216,8 @@ interface SpeechItem {
   channel: SpeechChannel;
   /** 優先度(小さいほど先に喋る) */
   prio: number;
+  /** ターン印(何ターン目のセリフか)。自分のターンが再び来たら、それ以前の印の行は破棄する */
+  stamp: number;
   /** 投入順(同優先度では先に入ったものから喋る。分割した行の順序保持にも使う) */
   seq: number;
   /** 合成結果。合成の開始は ensureSynthesis が順番に制御する */
@@ -404,12 +406,12 @@ function splitLine(text: string): string[] {
  * 待ち行列の滞留が MAX_BACKLOG_SEC を超えたら、低優先度(状況→生産→戦闘)の
  * 古い行から間引く(作戦目標は間引かない)
  */
-export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel: SpeechChannel = 'enemy', prio: SpeechPriority = 'combat'): void {
+export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel: SpeechChannel = 'enemy', prio: SpeechPriority = 'combat', stamp = 0): void {
   startWatchdog();
   markProgress();
   const prioNum = PRIO_NUM[prio];
   for (const chunk of splitLine(text)) {
-    queue.push({ text: chunk, speaker, channel, prio: prioNum, seq: nextSeq++ });
+    queue.push({ text: chunk, speaker, channel, prio: prioNum, seq: nextSeq++, stamp });
   }
   ensureSynthesis();
   // 間引き: 滞留時間の見積もりが上限を超える間、最下位の待ち行を古い順に外す
@@ -427,6 +429,18 @@ export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel:
     queue.splice(queue.indexOf(worst), 1);
   }
   void pump();
+}
+
+/** 古いターン印の待ち行列を外す。相手ターンへ1回食い込むのは許容するが、
+ * 自分のターンが再び来た時点で、自分の前ターン以前のセリフは破棄する */
+export function dropStaleQueue(minStamp: number): void {
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const q = queue[i];
+    if (q.stamp < minStamp && q !== playingItem) {
+      q.dropped = true;
+      queue.splice(i, 1);
+    }
+  }
 }
 
 /** 指定した優先度の待ち行列(再生中・合成待ちを除く)を外す。新しい状況行が来たら古い状況行を譲らせるために使う */

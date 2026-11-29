@@ -101,6 +101,7 @@
       "model": "jet",
       "canCapture": false,
       "moveSfx": "jet",
+      "airport": true,
       "weapons": [
         {
           "name": "ミサイル",
@@ -545,6 +546,7 @@
       "model": "",
       "canCapture": false,
       "moveSfx": "wing",
+      "airport": true,
       "weapons": [
         {
           "name": "炎のブレス",
@@ -976,6 +978,7 @@
       "canCapture": false,
       "moveSfx": "engine",
       "transport": 6,
+      "airport": true,
       "weapons": [
         {
           "name": "主砲",

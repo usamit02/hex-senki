@@ -56,8 +56,8 @@ export interface UnitDef {
   isSupply?: boolean;
   /** 最大燃料。移動コストの合計がこの範囲まで動ける */
   fuel: number;
-  /** 戦闘機タイプ: 生産・補充・補給は空港でのみ可能(航空ユニット用) */
-  fighter?: boolean;
+  /** 空港タイプ: 生産・補充・補給は空港でのみ可能(戦闘機など航空ユニット用) */
+  airport?: boolean;
   /** 輸送ユニット: 搭載できるユニット数(トラック・ヘリは1。将来の輸送船などは2〜10)。0または未指定なら輸送不可 */
   transport?: number;
   /** 武装(複数可)。空なら攻撃できない */
@@ -131,8 +131,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   counter: true,
   aiThinkMs: 600_000,
   aiPersonality: 'balanced',
-  aiP: 'v29',
-  aiE: 'v29',
+  aiP: 'latest',
+  aiE: 'latest',
   voice: true,
   voiceSpeaker: 8,
   voiceSpeakerAlly: 23,

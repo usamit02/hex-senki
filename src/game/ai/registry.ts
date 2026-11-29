@@ -13,13 +13,13 @@ export interface AiEntry {
 }
 
 export const AI_LIST: AiEntry[] = [
-  { id: 'v32', name: 'v32(歩兵基準・護衛)', supportsStream: true },
+  { id: 'latest', name: '最新版AI(歩兵基準・護衛)', supportsStream: true },
   { id: 'v29', name: 'v29(逐次実行・単一案)', supportsStream: true },
   { id: 'v28', name: 'v28(複数案・最良選択)', supportsStream: false },
 ];
 
 /** 既定の AI(GameSettings の初期値と同じにすること) */
-export const DEFAULT_AI_ID = 'v29';
+export const DEFAULT_AI_ID = 'latest';
 
 export function aiEntry(id: string | undefined): AiEntry {
   return AI_LIST.find((a) => a.id === id) ?? AI_LIST[0];

@@ -13,7 +13,7 @@ import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptu
 import { airportAt, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playTurnSfx } from './audio/sfx';
-import { checkVoicevox, dropQueuedPrio, setSpeechListener, setVoiceErrorHandler, speak, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
+import { checkVoicevox, dropQueuedPrio, dropStaleQueue, setSpeechListener, setVoiceErrorHandler, speak, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
 import { DEFAULT_SETTINGS, type GameSettings } from './game/types';
@@ -196,8 +196,11 @@ function narrate(g: Game, line: string, channel: SpeechChannel = 'enemy', prio?:
   const speaker = channel === 'ally'
     ? allyStyleSpeaker(g.allySpeaker ?? g.settings.voiceSpeakerAlly, line)
     : g.settings.voiceSpeaker;
-  speak(line, speaker, channel, p);
+  speak(line, speaker, channel, p, speechPhase);
 }
+
+/** ターン印: 半ターンごとに増える。自分のターンが再び来たら前ターン以前の行を破棄するために使う */
+let speechPhase = 0;
 
 let capsCache: { key: string; caps: SpeechCaps } = { key: '', caps: { objective: 0, combat: 0, production: 0, situation: 0 } };
 function currentCaps(g: Game, side: 'p' | 'e'): SpeechCaps {
@@ -220,8 +223,11 @@ function currentCaps(g: Game, side: 'p' | 'e'): SpeechCaps {
 
 /** CPUターン開始時の状況読み上げ(状況表の内容を1行で。思考の待ち時間を持たせる) */
 function narrateSituation(g: Game, channel: SpeechChannel = 'enemy'): void {
-  // 前のターンの読み上げは打ち切らない(プレイヤーターンに食い込んで喋ってよい)。
-  // 古い状況行だけを外し、新しい状況行が優先度(最下位)の順番で流れるようにする
+  // ターン印を進め、古いセリフを破棄する: 相手ターンへ1回食い込むのは許容するが、
+  // 自分のターンが再び来た時点で、自分の前ターン以前のキューは削除する
+  speechPhase++;
+  dropStaleQueue(speechPhase - 1);
+  // 古い状況行も外し、新しい状況行が優先度(最下位)の順番で流れるようにする
   dropQueuedPrio('situation');
   const pT = g.towns.filter((t) => t.owner === 'p').length;
   const eT = g.towns.filter((t) => t.owner === 'e').length;
@@ -496,7 +502,7 @@ function endTurn(): void {
         side: 'e',
         budgetMs: g.settings.aiThinkMs,
         personality: g.settings.aiPersonality,
-        ai: g.settings.aiE ?? 'v29',
+        ai: g.settings.aiE ?? 'latest',
       }, 'enemy', { side: 'e' });
     } catch (e) {
       // Worker が使えない環境ではゲームとして成立しないため、エラーで停止する
@@ -550,7 +556,7 @@ async function runSpectateLoop(): Promise<void> {
       refresh();
       // 観戦でも先手側は「プレイヤー側師団長」として、味方側の声・右下の立ち絵で喋る
       narrateSituation(g, 'ally');
-      await requestPlan(g, { side: 'p', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiP ?? 'v29' }, 'ally', { side: 'p', follow: true, cancelled: () => !spectating });
+      await requestPlan(g, { side: 'p', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiP ?? 'latest' }, 'ally', { side: 'p', follow: true, cancelled: () => !spectating });
       if (g.over || !spectating) break;
       settleCaptures(g, 'p');
       for (const u of g.units) if (u.side === 'p') { u.moved = true; u.acted = true; }
@@ -562,7 +568,7 @@ async function runSpectateLoop(): Promise<void> {
       g.message = `観戦中: 後手の第${g.turn}ターン(上限${turnCap}ターン)…`;
       refresh();
       narrateSituation(g);
-      await requestPlan(g, { side: 'e', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiE ?? 'v29' }, 'enemy', { side: 'e', follow: true, cancelled: () => !spectating });
+      await requestPlan(g, { side: 'e', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiE ?? 'latest' }, 'enemy', { side: 'e', follow: true, cancelled: () => !spectating });
       finishEnemyTurn(g);
       centerOnCapital('p'); // プレイヤーのターンになった時点で即座に自首都へ移動する
       refresh();
@@ -693,7 +699,7 @@ async function runDelegation(di: number): Promise<boolean> {
       side: 'p',
       budgetMs: DELEGATION_BUDGET_MS,
       personality: 'balanced',
-      ai: g.settings.aiP ?? 'v29',
+      ai: g.settings.aiP ?? 'latest',
       delegated: true,
       scopeIndices,
       fixedObjective: { at: { x: objTile.x, y: objTile.y, z: objTile.z }, name: objectiveName(g, objTile) },

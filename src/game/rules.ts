@@ -135,7 +135,7 @@ export function inEnemyZoc(g: Game, u: Unit, at: Cube): boolean {
 export function resupplyFromAdjacentSupply(g: Game, u: Unit): boolean {
   if (!g.settings.supply) return false;
   // 戦闘機は補給ユニットからも補給できない(空港でのみ補充・補給できる)
-  if (g.defs[u.kind].fighter) return false;
+  if (g.defs[u.kind].airport) return false;
   for (const n of neighbors(u)) {
     const t = tileAt(g, n);
     if (!t) continue;
@@ -406,14 +406,14 @@ export function canProduce(g: Game, side: Side, kind: string, t: Tile, aiExecuti
   if (unitAt(g, t)) return false;
   if (t.terrain === 'fill') return false;
   // 生産場所のルール:
-  // - 戦闘機(fighter)は空港のある自軍 town のヘックスでのみ生産できる
+  // - 空港タイプ(戦闘機など)は自軍空港のヘックスでのみ生産できる
   // - その他の航空ユニット(ヘリ等)は通常の生産範囲に加えて空港でも生産できる
   // - 地上ユニットは空港では何も起きず、通常の生産範囲のみ
   const airport = g.airports.find((a) => a.hexId === t.id);
   // town と同一ヘックスの空港は空港として扱わない(編集アプリでも同一ヘックス不可)
   const atOwnedAirport = t.airport && !townAt(g, t) && airport?.owner === side;
-  // 戦闘機は空港以外では生産できない(fighter フラグ、またはカテゴリ jet)
-  if (def.fighter || def.category === 'jet') {
+  // 空港タイプ(戦闘機など)は空港以外では生産できない(airport フラグで判定する)
+  if (def.airport) {
     if (!atOwnedAirport) return false;
   } else if (def.domain === 'air') {
     if (!producibleHexKeys(g, side).has(key(t)) && !atOwnedAirport) return false;
