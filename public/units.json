@@ -25,7 +25,8 @@
             "sam": 1.5,
             "tank": 1,
             "infantry": 1.2,
-            "supply": 1.2
+            "supply": 1.2,
+            "truck": 1.2
           }
         },
         {
@@ -40,6 +41,7 @@
             "supply": 1,
             "tank": 0.2,
             "sam": 0.5,
+            "truck": 0.5,
             "heli": 0.2
           }
         }
@@ -80,9 +82,10 @@
           "sfx": "gun",
           "vs": {
             "infantry": 1,
-            "supply": 0.8,
+            "supply": 0.4,
             "tank": 0.3,
             "sam": 0.4,
+            "truck": 0.4,
             "heli": 0.2
           }
         }
@@ -101,7 +104,7 @@
       "model": "jet",
       "canCapture": false,
       "moveSfx": "jet",
-      "airport": true,
+      "airportOnly": true,
       "weapons": [
         {
           "name": "ミサイル",
@@ -116,7 +119,8 @@
             "heli": 1.2,
             "jet": 1,
             "infantry": 0.8,
-            "supply": 1
+            "supply": 1,
+            "truck": 1
           }
         },
         {
@@ -131,7 +135,8 @@
             "infantry": 1.3,
             "tank": 0.7,
             "sam": 0.8,
-            "supply": 1
+            "supply": 1,
+            "truck": 1
           }
         }
       ]
@@ -163,7 +168,8 @@
             "infantry": 0.5,
             "sam": 1,
             "heli": 0.8,
-            "supply": 1.2
+            "supply": 1.2,
+            "truck": 1.2
           }
         },
         {
@@ -177,7 +183,8 @@
             "infantry": 1.3,
             "tank": 0.9,
             "sam": 0.9,
-            "supply": 1
+            "supply": 1,
+            "truck": 1
           }
         }
       ]
@@ -208,8 +215,9 @@
             "heli": 0.5,
             "jet": 0.3,
             "sam": 0.7,
-            "infantry": 1,
-            "supply": 0.8
+            "infantry": 0.5,
+            "supply": 1,
+            "truck": 1
           }
         },
         {
@@ -223,7 +231,8 @@
             "infantry": 1,
             "supply": 0.8,
             "tank": 0.3,
-            "sam": 0.4
+            "sam": 0.4,
+            "truck": 0.5
           }
         }
       ]
@@ -254,7 +263,8 @@
             "sam": 1.2,
             "infantry": 1.4,
             "spg": 1,
-            "supply": 1.3
+            "supply": 1.3,
+            "truck": 1.3
           }
         }
       ]
@@ -546,7 +556,7 @@
       "model": "",
       "canCapture": false,
       "moveSfx": "wing",
-      "airport": true,
+      "airportOnly": true,
       "weapons": [
         {
           "name": "炎のブレス",
@@ -978,7 +988,7 @@
       "canCapture": false,
       "moveSfx": "engine",
       "transport": 6,
-      "airport": true,
+      "airportOnly": true,
       "weapons": [
         {
           "name": "主砲",

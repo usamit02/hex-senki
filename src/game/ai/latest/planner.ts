@@ -29,9 +29,12 @@ import type { Airport, Cube, Game, Side, Tile, Town, Unit } from '../../types';
  * 定義を満たす武装が弾切れになったユニットは師団を外れ、単独で補給を最優先する。
  * 補給車は予測型で維持する: 占領目標への到着時点で燃料切れになるユニットがいて、
  * 道中の town(占領が確実な将来の town を含む)で補給できない師団に1台つける。
- * 戦闘機(airport フラグ)は補給車で補給できないため、この計算から除外する。
+ * 戦闘機(airportOnly フラグ)は補給車で補給できないため、この計算から除外する。
  * 空港タイプの種は、資金不足か維持上限(floor(燃料/移動力)×占領済み空港数)に達した場合、
  * 空港に縛られない航空ユニット(ヘリなど)を代替として生産する。
+ * 占領目標のスコアは経済価値×敵到達優位の補正(敵が1ターン先着するごとに半減)。
+ * 補給車は担当師団(構成員または最寄り占領師団への割り当て)がある師団には要求せず、
+ * 総数は司令官の性格によらず自軍ユニット数の10%を上限とする。
  * 逐次実行(stream)は v29 と同じ。
  */
 
@@ -234,6 +237,40 @@ function enemyReachMap(g: Game, side: Side, mode: 'all' | 'ground' | 'air' = 'al
   return out;
 }
 
+/** 自軍の地上部隊が各ヘックスへ到達する最小コスト(種別ごとの実移動プロファイルで展開し最小を取る) */
+function ownGroundReachMap(g: Game, side: Side): Map<string, number> {
+  const out = new Map<string, number>();
+  const mine = liveUnits(g, side).filter((u) => !u.carriedBy && g.defs[u.kind].domain === 'ground');
+  const kinds = [...new Set(mine.map((u) => u.kind))];
+  for (const kind of kinds) {
+    const probe = { kind } as unknown as Unit;
+    const local = new Map<string, number>();
+    const pq: Array<[number, Tile]> = [];
+    for (const e of mine) {
+      if (e.kind !== kind) continue;
+      const t = tileAt(g, e);
+      if (t) { local.set(key(t), 0); pq.push([0, t]); }
+    }
+    while (pq.length) {
+      let bi = 0;
+      for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[bi][0]) bi = i;
+      const [c, t] = pq.splice(bi, 1)[0];
+      if (c > (local.get(key(t)) ?? Infinity)) continue;
+      if (c > 80) continue;
+      for (const n of neighbors(t)) {
+        const nt = tileAt(g, n);
+        if (!nt) continue;
+        const step = moveCostOf(g, probe, nt);
+        if (!Number.isFinite(step)) continue;
+        const nc = c + step;
+        if (nc < (local.get(key(nt)) ?? Infinity)) { local.set(key(nt), nc); pq.push([nc, nt]); }
+      }
+    }
+    for (const [k, v] of local) if (v < (out.get(k) ?? Infinity)) out.set(k, v);
+  }
+  return out;
+}
+
 function buildObjectives(g: Game, side: Side): Objective[] {
   const foe = foeOf(side);
   const out: Objective[] = [];
@@ -325,14 +362,27 @@ function buildObjectives(g: Game, side: Side): Objective[] {
     }
   }
   // 占領目標: 未占領・敵の town と空港
+  // スコア補正: 経済価値に「敵の到達優位」を重ねる。敵の地上部隊の方が先に着ける town
+  // (敵前線の奥にある高価値 town)は今は奪えないため、優位のターン数1につき価値を半減させる。
+  // 自軍が前進すれば優位は縮んで補正は自動で解けるため、膠着時は手前の town を
+  // 奪い返す目標が相対的に上がる(師団目標が近づく分、補給車の要求も自然に減る)
+  const ownReach = ownGroundReachMap(g, side);
+  const medMove = aiStats(g).medGroundMove;
+  const correctedValue = (raw: number, at: Cube): number => {
+    const foeT = (groundReach.get(key(at)) ?? Infinity) / medMove;
+    const ourT = (ownReach.get(key(at)) ?? Infinity) / medMove;
+    const gap = ourT - foeT;
+    if (!Number.isFinite(gap) || gap <= 0) return raw;
+    return Math.max(1, raw * Math.pow(0.5, gap));
+  };
   for (const t of g.towns) {
     if (t.owner === side) continue;
     const isCap = t.capital === foe;
-    out.push({ kind: 'capture', at: t.at, name: t.name, town: t, airport: null, capital: isCap, value: incomeOf(t) + (isCap ? 100 : 0), guard: 0, enemyCost: reach.get(key(t.at)) ?? Infinity });
+    out.push({ kind: 'capture', at: t.at, name: t.name, town: t, airport: null, capital: isCap, value: correctedValue(incomeOf(t) + (isCap ? 100 : 0), t.at), guard: 0, enemyCost: reach.get(key(t.at)) ?? Infinity });
   }
   for (const a of g.airports) {
     if (a.owner === side) continue;
-    out.push({ kind: 'capture', at: a.at, name: a.name, town: null, airport: a, capital: false, value: 40, guard: 0, enemyCost: reach.get(key(a.at)) ?? Infinity });
+    out.push({ kind: 'capture', at: a.at, name: a.name, town: null, airport: a, capital: false, value: correctedValue(40, a.at), guard: 0, enemyCost: reach.get(key(a.at)) ?? Infinity });
   }
   return out;
 }
@@ -615,7 +665,7 @@ function isResupplyHex(g: Game, side: Side, u: Unit, t: Tile): boolean {
   const airport = airportAt(g, t);
   const onOwnedTown = !!town && town.owner === side;
   const onOwnedAirport = !!airport && !town && airport.owner === side;
-  if (def.airport) return onOwnedAirport;
+  if (def.airportOnly) return onOwnedAirport;
   return def.domain === 'air' ? onOwnedTown || onOwnedAirport : onOwnedTown;
 }
 
@@ -1374,14 +1424,14 @@ function unitArrivalDry(ctx: Ctx, u: Unit, target: Cube, ownedTowns: Cube[], own
 }
 
 /** 師団に補給車が必要か: 補給車がおらず、目標到着時点で燃料切れになる戦闘ユニットがいる場合に true。
- * 戦闘機(airport フラグ)は補給車から補給できないため、計算対象から除外する */
+ * 戦闘機(airportOnly フラグ)は補給車から補給できないため、計算対象から除外する */
 function divisionSupplyRisk(ctx: Ctx, div: Division, ownedTowns: Cube[], ownedAirports: Cube[], future: FutureResupply[]): boolean {
   const { g } = ctx;
   if (!g.settings.supply || div.objective.kind !== 'capture') return false;
   if (div.units.some((u) => u.hp > 0 && g.defs[u.kind].isSupply)) return false; // 既に補給車がついている
   for (const u of div.units) {
     if (u.hp <= 0 || u.carriedBy) continue;
-    if (g.defs[u.kind].airport) continue;
+    if (g.defs[u.kind].airportOnly) continue;
     if (!isCombatKind(g, u.kind)) continue;
     if (unitArrivalDry(ctx, u, div.objective.at, ownedTowns, ownedAirports, future)) return true;
   }
@@ -1402,7 +1452,7 @@ function divisionSupplyRisk(ctx: Ctx, div: Division, ownedTowns: Cube[], ownedAi
 function airSubstituteFor(ctx: Ctx, kind: string): string | null {
   const { g, side } = ctx;
   const def = g.defs[kind];
-  if (!def?.airport || !isCombatKind(g, kind)) return null;
+  if (!def?.airportOnly || !isCombatKind(g, kind)) return null;
   const ownedAirports = g.airports.filter((a) => a.owner === side).length;
   const cap = Math.floor(def.fuel / Math.max(1, def.move)) * ownedAirports;
   const have = liveUnits(g, side).filter((u) => u.kind === kind).length;
@@ -1419,13 +1469,49 @@ function airSubstituteFor(ctx: Ctx, kind: string): string | null {
   let sub: string | null = null;
   let bestScore = 0;
   for (const [k2, d2] of Object.entries(g.defs)) {
-    if (k2 === kind || d2.domain !== 'air' || d2.airport || !isCombatKind(g, k2)) continue;
+    if (k2 === kind || d2.domain !== 'air' || d2.airportOnly || !isCombatKind(g, k2)) continue;
     for (const w of d2.weapons) {
       const s = w.power * (w.vs?.[bestCat] ?? 1);
       if (s > bestScore) { bestScore = s; sub = k2; }
     }
   }
   return sub;
+}
+
+/**
+ * 補給車の担当師団を確認する: 師団の構成員である補給車はその師団の担当。
+ * どの師団にも属していない補給車は、最も近い占領師団の担当とする(1台につき1師団)。
+ * 担当補給車がいる師団は、補給車の生産要求を出さない
+ */
+function supplyCoveredDivisions(ctx: Ctx): Set<Division> {
+  const { g, side } = ctx;
+  const covered = new Set<Division>();
+  const memberSupply = new Set<Unit>();
+  for (const d of ctx.divisions) {
+    for (const u of d.units) {
+      if (g.defs[u.kind].isSupply) memberSupply.add(u);
+      if (u.hp > 0 && g.defs[u.kind].isSupply) covered.add(d);
+    }
+  }
+  const free = liveUnits(g, side).filter((u) => g.defs[u.kind].isSupply && !u.carriedBy && !memberSupply.has(u));
+  const captureDivs = ctx.divisions.filter((d) => d.objective.kind === 'capture' && !covered.has(d));
+  if (free.length === 0 || captureDivs.length === 0) return covered;
+  const pairs: Array<{ s: Unit; d: Division; dist: number }> = [];
+  for (const s of free) {
+    for (const d of captureDivs) {
+      let dist = distance(s, d.objective.at);
+      for (const u of d.units) dist = Math.min(dist, distance(s, u));
+      pairs.push({ s, d, dist });
+    }
+  }
+  pairs.sort((a, b) => a.dist - b.dist);
+  const used = new Set<Unit>();
+  for (const p of pairs) {
+    if (used.has(p.s) || covered.has(p.d)) continue;
+    used.add(p.s);
+    covered.add(p.d);
+  }
+  return covered;
 }
 
 // ---------- 生産 ----------
@@ -1463,13 +1549,18 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // 補給車の維持(予測型): 目標到着時点で燃料切れになる戦闘ユニットがいて道中で補給できない師団には、
     // 補給車を1台つける。優先度は師団の不足種別の後(戦闘ユニットの生産を邪魔しない)
     if (supplyKind) {
+      // 補給車の総数上限: 補給重視の司令官であっても自軍ユニット数の10%まで
+      const supplyCap = Math.max(1, Math.floor(liveUnits(g, side).length * 0.10));
+      // 担当補給車がいる師団(構成員、または未所属の補給車が担当に付いた師団)は要求を出さない
+      const covered = supplyCoveredDivisions(ctx);
       for (const d of ctx.divisions) {
-        if (suppliedDivs.has(d)) continue;
+        if (suppliedDivs.has(d) || covered.has(d)) continue;
+        if (countOf(supplyKind) >= supplyCap) break;
         if (divisionSupplyRisk(ctx, d, ownedTowns, ownedAirports, futurePts)) prefs.push({ kind: supplyKind, div: d });
       }
-      // 補給重視の司令官は、全部隊数の10%(最低1台)を維持目標として上乗せ生産する
+      // 補給重視の司令官は、全部隊数の10%(最低1台)を維持目標として上乗せ生産する(総数上限の範囲内)
       if (ctx.commander.supply >= 1.5) {
-        const keep = Math.max(1, Math.ceil(liveUnits(g, side).length * 0.10));
+        const keep = Math.min(Math.max(1, Math.ceil(liveUnits(g, side).length * 0.10)), supplyCap);
         const anyCaptureDiv = ctx.divisions.find((d) => d.objective.kind === 'capture');
         if (anyCaptureDiv && countOf(supplyKind) + producedSupply < keep) prefs.push({ kind: supplyKind, div: anyCaptureDiv });
       }

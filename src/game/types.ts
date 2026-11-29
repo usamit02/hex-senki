@@ -57,7 +57,7 @@ export interface UnitDef {
   /** 最大燃料。移動コストの合計がこの範囲まで動ける */
   fuel: number;
   /** 空港タイプ: 生産・補充・補給は空港でのみ可能(戦闘機など航空ユニット用) */
-  airport?: boolean;
+  airportOnly?: boolean;
   /** 輸送ユニット: 搭載できるユニット数(トラック・ヘリは1。将来の輸送船などは2〜10)。0または未指定なら輸送不可 */
   transport?: number;
   /** 武装(複数可)。空なら攻撃できない */
