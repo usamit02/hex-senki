@@ -58,6 +58,8 @@ export interface Renderer {
   getViewport(): { x: number; y: number; w: number; h: number } | null;
   /** ワールド座標の中心へスクロールする(ミニマップ用) */
   centerOnWorld(x: number, y: number): void;
+  /** カメラのスクロール・ズームが変わったときに呼ばれるコールバック(全体図の枠の追随用) */
+  setCameraMoveHandler(cb: () => void): void;
   /** 指定ヘックスを画面中央に表示する(拡大縮小は変えない) */
   centerOnTile(at: Cube): void;
   /** 指定ヘックスが現在の表示範囲内にあるか */
@@ -113,7 +115,8 @@ export const boardBridge: {
   game: Game | null;
   cb: BoardCallbacks | null;
   scene: BoardScene | null;
-} = { game: null, cb: null, scene: null };
+  onCameraMove: (() => void) | null;
+} = { game: null, cb: null, scene: null, onCameraMove: null };
 
 class BoardScene extends Phaser.Scene {
   private gameRef: Game | null = null;
@@ -124,6 +127,8 @@ class BoardScene extends Phaser.Scene {
   private hpLabels = new Map<object, HTMLDivElement>();
   /** fill を除いた実ヘックスのピクセル範囲(カメラ制限・全体図に使う) */
   private realBounds = { x: 0, y: 0, w: 0, h: 0 };
+  /** カメラ変更通知用: 前フレームのスクロールとズーム */
+  private lastCam = { x: NaN, y: NaN, zoom: NaN };
   private minZoom = 0.05;
   private gTerrain!: Phaser.GameObjects.Graphics;
   private gLines!: Phaser.GameObjects.Graphics;
@@ -564,6 +569,11 @@ class BoardScene extends Phaser.Scene {
       this.labelsVisible = showLabels;
       for (const t of this.townLabels) t.setVisible(showLabels);
     }
+    // カメラが動いたら通知する(全体図の表示枠をスクロール・ズームに追随させるため)
+    if (cam.scrollX !== this.lastCam.x || cam.scrollY !== this.lastCam.y || cam.zoom !== this.lastCam.zoom) {
+      this.lastCam = { x: cam.scrollX, y: cam.scrollY, zoom: cam.zoom };
+      boardBridge.onCameraMove?.();
+    }
   }
 
   refresh(): void {
@@ -894,6 +904,9 @@ export function createRenderer(parent: HTMLElement): Renderer {
     },
     centerOnWorld(x, y) {
       boardBridge.scene?.centerOnWorld(x, y);
+    },
+    setCameraMoveHandler(cb) {
+      boardBridge.onCameraMove = cb;
     },
     centerOnTile(at) {
       boardBridge.scene?.centerOnTile(at);

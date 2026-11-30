@@ -172,7 +172,7 @@ async function synthesize(text: string, speaker: number): Promise<Blob> {
     q = await fetchWithTimeout(
       `${BASE}/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
       { method: 'POST' },
-      5000,
+      30000, // 初回の話者モデル読み込みや、同時合成でエンジンが混んでいる場合は5秒では足りない
     );
   } catch {
     // 一時的な接続失敗は1回だけ再試行する
@@ -181,7 +181,7 @@ async function synthesize(text: string, speaker: number): Promise<Blob> {
       q = await fetchWithTimeout(
         `${BASE}/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
         { method: 'POST' },
-        5000,
+        30000,
       );
     } catch {
       throw new Error('VOICEVOXに接続できません。VOICEVOXを起動していない場合、音声は出ません(字幕ログは動作します)。');
@@ -228,6 +228,12 @@ interface SpeechItem {
   id?: number;
   /** 再生保留中。合成だけ先に進め、releaseDeferred で再生を解禁する */
   deferred?: boolean;
+  /** 合成が完了している(再生係が合成待ちの行を飛ばして先に再生する判定に使う) */
+  blobReady?: boolean;
+  /** 1回の speak 呼び出し(分割した断片は同じ値)。断片同士の順序を守るために使う */
+  group?: number;
+  /** 大戦果の割り込みで合成待ちを譲った行。捨てずに待ち行列へ戻す */
+  preempted?: boolean;
 }
 let nextSeq = 0;
 
@@ -247,6 +253,23 @@ function pickNext(exclude?: SpeechItem): SpeechItem | null {
   return best;
 }
 
+/** 同じセリフの前の断片がまだ待ち行列に残っている行は、断片を飛ばして再生しない */
+function blockedByEarlierChunk(item: SpeechItem): boolean {
+  return queue.some((r) => r !== item && r.group !== undefined && r.group === item.group
+    && r.seq < item.seq && !r.dropped && !r.deferred);
+}
+
+/** 合成が完了している行の中で最も優先な行。先行行の合成待ちに詰まらず、出来ている行から再生するために使う */
+function pickNextReady(): SpeechItem | null {
+  let best: SpeechItem | null = null;
+  for (const item of queue) {
+    if (item.dropped || item.deferred || !item.blobReady) continue;
+    if (blockedByEarlierChunk(item)) continue;
+    if (!best || item.prio < best.prio || (item.prio === best.prio && item.seq < best.seq)) best = item;
+  }
+  return best;
+}
+
 /** 優先順に、同時上限まで合成を開始する */
 function ensureSynthesis(): void {
   const ordered = [...queue].filter((i) => !i.dropped).sort((a, b) => a.prio - b.prio || a.seq - b.seq);
@@ -257,7 +280,7 @@ function ensureSynthesis(): void {
     const p = synthesize(item.text, item.speaker);
     p.catch(() => undefined); // 実際のエラー処理は pump 側で行う(未処理拒否の警告回避)
     item.blob = p.then(
-      (b) => { synthInFlight--; markProgress(); ensureSynthesis(); return b; },
+      (b) => { synthInFlight--; item.blobReady = true; markProgress(); ensureSynthesis(); return b; },
       (e: unknown) => { synthInFlight--; markProgress(); ensureSynthesis(); throw e; },
     );
   }
@@ -331,7 +354,18 @@ async function awaitBlob(item: SpeechItem): Promise<Blob | null> {
   return Promise.race([
     p,
     (async (): Promise<null> => {
-      while (!item.dropped) await new Promise((r) => setTimeout(r, 150));
+      while (!item.dropped) {
+        await new Promise((r) => setTimeout(r, 150));
+        // 別セリフの行(優先度が上、または同優先度)の合成が先に終わっていたら、
+        // 待ちを譲る(再生係はこの行を待ち行列へ戻し、出来ている行から再生する)。
+        // 合成の遅い先行行が、後続の行すべてを止めてしまうのを防ぐ。
+        // 同じセリフの断片同士は順序を守るため、譲らない・飛ばさない
+        if (item.dropped) break;
+        const betterReady = queue.some((q) => q !== item && !q.dropped && !q.deferred && q.blobReady
+          && !blockedByEarlierChunk(q)
+          && (q.prio < item.prio || (q.prio === item.prio && q.group !== item.group)));
+        if (betterReady) { item.preempted = true; return null; }
+      }
       return null;
     })(),
   ]);
@@ -343,7 +377,9 @@ async function pump(): Promise<void> {
   try {
     for (;;) {
       ensureSynthesis();
-      const item = pickNext();
+      // 合成済みの行があればそちらを先に再生する(先行行の合成が遅くても、
+      // 出来上がっている行まで一緒に止まってしまうのを防ぐ)
+      const item = pickNextReady() ?? pickNext();
       if (!item) break;
       awaitingItem = item;
       let blob: Blob | null;
@@ -361,6 +397,14 @@ async function pump(): Promise<void> {
       awaitingItem = null;
       const ix = queue.indexOf(item);
       if (ix >= 0) queue.splice(ix, 1);
+      if (item.preempted) {
+        // 大戦果の割り込みで合成待ちを譲った行は、捨てずに待ち行列へ戻す
+        item.preempted = false;
+        item.dropped = false;
+        queue.push(item);
+        ensureSynthesis();
+        continue;
+      }
       if (item.dropped || blob === null) continue; // 待ちの間に破棄された行は喋らない
       errorReported = false; // 合成が成功したら、次回の失敗は再び知らせる
       playingItem = item;
@@ -410,12 +454,15 @@ function splitLine(text: string): string[] {
  * 待ち行列の滞留が MAX_BACKLOG_SEC を超えたら、低優先度(状況→生産→戦闘)の
  * 古い行から間引く(作戦目標は間引かない)
  */
+let nextGroup = 1;
+
 export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel: SpeechChannel = 'enemy', prio: SpeechPriority = 'combat', stamp = 0): void {
   startWatchdog();
   markProgress();
   const prioNum = PRIO_NUM[prio];
+  const group = nextGroup++;
   for (const chunk of splitLine(text)) {
-    queue.push({ text: chunk, speaker, channel, prio: prioNum, seq: nextSeq++, stamp });
+    queue.push({ text: chunk, speaker, channel, prio: prioNum, seq: nextSeq++, stamp, group });
   }
   ensureSynthesis();
   // 間引き: 滞留時間の見積もりが上限を超える間、最下位の待ち行を古い順に外す
@@ -447,7 +494,7 @@ export function speakDeferred(text: string, speaker: number = FALLBACK_SPEAKER, 
   startWatchdog();
   markProgress();
   const id = nextDeferredId++;
-  queue.push({ text, speaker, channel, prio: 0, seq: nextSeq++, stamp, id, deferred: true });
+  queue.push({ text, speaker, channel, prio: 0, seq: nextSeq++, stamp, id, deferred: true, group: nextGroup++ });
   ensureSynthesis();
   return id;
 }
@@ -458,6 +505,26 @@ export function releaseDeferred(id: number): void {
   if (!item || !item.deferred) return;
   item.deferred = false;
   markProgress();
+  void pump();
+}
+
+/**
+ * speakDeferred で保留した行を、割り込みで直ちに再生する(大戦果ボイス用)。
+ * 再生中の行はその場で止め、合成待ちで再生係が詰まっている場合はその行に
+ * 待ちを譲らせる(譲った行は捨てずに待ち行列へ戻る)。優先度を最上位より
+ * 上げ、待ち行列の何よりも先に喋らせる
+ */
+export function releaseDeferredInterrupt(id: number): void {
+  const item = queue.find((q) => q.id === id);
+  if (!item || !item.deferred) return;
+  item.deferred = false;
+  item.prio = -1;
+  markProgress();
+  if (playingItem && playingItem !== item) playInterrupt?.();
+  if (awaitingItem && awaitingItem !== item) {
+    awaitingItem.preempted = true;
+    awaitingItem.dropped = true; // 合成待ちの監視を終わらせるための印(再生係側で復元する)
+  }
   void pump();
 }
 

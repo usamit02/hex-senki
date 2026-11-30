@@ -13,7 +13,7 @@ import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptu
 import { airportAt, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playTurnSfx } from './audio/sfx';
-import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferred, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
+import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferredInterrupt, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
 import { DEFAULT_SETTINGS, type GameSettings } from './game/types';
@@ -211,12 +211,13 @@ function prepareCheer(g: Game, line: string, channel: SpeechChannel): void {
   pendingCheers.push({ id: speakDeferred(line, speaker, channel, speechPhase), line });
 }
 
-/** 交戦の移動・戦闘アニメーションが終わった時点(cheer マーカーの実行)で字幕を出し、音声を解禁する */
+/** 交戦の移動・戦闘アニメーションが終わった時点(cheer マーカーの実行)で字幕を出し、
+ * 音声は他の合成待ち・セリフキューに割り込んで直ちに再生する */
 function releaseCheer(g: Game): void {
   const c = pendingCheers.shift();
   if (!c) return;
   if (g.settings.subtitles) hud.appendLog(c.line);
-  if (c.id >= 0) releaseDeferred(c.id);
+  if (c.id >= 0) releaseDeferredInterrupt(c.id);
 }
 
 /** ターン印: 半ターンごとに増える。自分のターンが再び来たら前ターン以前の行を破棄するために使う */
