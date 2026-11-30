@@ -275,9 +275,31 @@ function ownGroundReachMap(g: Game, side: Side): Map<string, number> {
   return out;
 }
 
-function buildObjectives(g: Game, side: Side): Objective[] {
+/** 陣営の総合力(戦術フェーズの advantageFactor と同じ定義: 保有ユニットのコスト合計+占領town収入×10) */
+function sidePowerTotal(g: Game, side: Side): number {
+  let p = 0;
+  for (const u of liveUnits(g, side)) p += g.defs[u.kind].cost;
+  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population) * 10;
+  return p;
+}
+
+/**
+ * 優勢時の首都進軍補正。経済+ユニット価値で優位な側ほど、拠点防衛より敵首都への
+ * 進軍を優先させる。終盤に経済大国が敵首都へ動かず、打ち切りまで守り切って勝つ
+ * 展開は合理的だが面白くないため、優位が大きいほど補正を強める(防衛に穴が開く
+ * ことも許容する)。戻り値は 1(互角以下)〜3(圧倒的優位)で、司令官の攻撃性で強まる
+ */
+function pushFactor(g: Game, side: Side, commander: Personality): number {
+  const own = sidePowerTotal(g, side);
+  const foeP = sidePowerTotal(g, foeOf(side));
+  if (foeP <= 0 || own <= foeP) return 1;
+  return Math.min(3, 1 + (own / foeP - 1) * commander.aggression);
+}
+
+function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALITIES.balanced): Objective[] {
   const foe = foeOf(side);
   const out: Objective[] = [];
+  const push = pushFactor(g, side, commander);
   // 防御目標: 本当に脅威が迫っている自軍の town・空港(首都を含む)。脅威が無い拠点は防御目標にしない
   // 脅威の判定: 占領できる敵(歩兵)が近づいているか、敵が3体以上集まっている場合のみ。
   // 単独で飛び回る航空ユニット等では防御目標を立てない(防衛に兵力が張り付くのを防ぐ)
@@ -352,7 +374,9 @@ function buildObjectives(g: Game, side: Side): Objective[] {
     let importance = (20 + incomeOf(t)) * urgency;
     if (t.capital === side) importance = Math.max(importance, 150);
     // 重要度で配備数に差をつける: 最重要拠点には厚く、価値の薄い・届かない拠点には置かない
-    const guard = Math.min(t.capital === side ? 8 : 6, importance >= 130 ? 8 : importance >= 70 ? 6 : importance >= 35 ? 4 : importance >= 15 ? 2 : 0);
+    let guard = Math.min(t.capital === side ? 8 : 6, importance >= 130 ? 8 : importance >= 70 ? 6 : importance >= 35 ? 4 : importance >= 15 ? 2 : 0);
+    // 優勢時は自首都以外の防衛を薄くし、進軍に回す(守りに穴が開くのは許容する)
+    if (push > 1 && t.capital !== side) guard = Math.floor(guard / push);
     if (guard === 0 && t.capital !== side) continue;
     out.push({
       kind: 'defend', at: t.at, name: t.name, town: t, airport: null, capital: t.capital === side,
@@ -362,7 +386,11 @@ function buildObjectives(g: Game, side: Side): Objective[] {
   for (const a of g.airports) {
     if (a.owner !== side) continue;
     if (threatNear(a.at, 8)) {
-      out.push({ kind: 'defend', at: a.at, name: a.name, town: null, airport: a, capital: false, value: 40, guard: 3, enemyCost: reach.get(key(a.at)) ?? Infinity });
+      // 空港の防衛も、優勢時は首都進軍補正で薄くする
+      const aGuard = Math.floor(3 / push);
+      if (aGuard > 0) {
+        out.push({ kind: 'defend', at: a.at, name: a.name, town: null, airport: a, capital: false, value: 40, guard: aGuard, enemyCost: reach.get(key(a.at)) ?? Infinity });
+      }
     }
   }
   // 占領目標: 未占領・敵の town と空港
@@ -372,17 +400,30 @@ function buildObjectives(g: Game, side: Side): Objective[] {
   // 奪い返す目標が相対的に上がる(師団目標が近づく分、補給車の要求も自然に減る)
   const ownReach = ownGroundReachMap(g, side);
   const medMove = aiStats(g).medGroundMove;
-  const correctedValue = (raw: number, at: Cube): number => {
+  /** 自軍と敵の到達ターン差(正=敵が先着する分) */
+  const gapAt = (at: Cube): number => {
     const foeT = (groundReach.get(key(at)) ?? Infinity) / medMove;
     const ourT = (ownReach.get(key(at)) ?? Infinity) / medMove;
-    const gap = ourT - foeT;
+    return ourT - foeT;
+  };
+  const correctedValue = (raw: number, at: Cube): number => {
+    const gap = gapAt(at);
     if (!Number.isFinite(gap) || gap <= 0) return raw;
     return Math.max(1, raw * Math.pow(0.5, gap));
   };
   for (const t of g.towns) {
     if (t.owner === side) continue;
     const isCap = t.capital === foe;
-    out.push({ kind: 'capture', at: t.at, name: t.name, town: t, airport: null, capital: isCap, value: correctedValue(incomeOf(t) + (isCap ? 100 : 0), t.at), guard: 0, enemyCost: reach.get(key(t.at)) ?? Infinity });
+    const raw = incomeOf(t) + (isCap ? 100 : 0);
+    let value = correctedValue(raw, t.at);
+    if (isCap && push > 1 && Number.isFinite(gapAt(t.at))) {
+      // 敵首都だけは、優勢時に到達優位の割り引きを緩め(push 1につき2ターン分)、
+      // 価値そのものも push 倍に押し上げる。通常は敵陣の奥で価値が潰れて
+      // 誰も向かわないが、優勢な側は守りを崩してでも落としにいかせる
+      const gap = Math.max(0, gapAt(t.at) - (push - 1) * 2);
+      value = Math.max(1, raw * Math.pow(0.5, gap)) * push;
+    }
+    out.push({ kind: 'capture', at: t.at, name: t.name, town: t, airport: null, capital: isCap, value, guard: 0, enemyCost: reach.get(key(t.at)) ?? Infinity });
   }
   for (const a of g.airports) {
     if (a.owner === side) continue;
@@ -767,18 +808,54 @@ function repairThreshold(ctx: Ctx, u: Unit, div: Division | null): number {
   return Math.min(0.85, Math.max(0.1, t));
 }
 
-/** 最も近い補給地点へ近づく移動。移動したら true */
+/** 到達可能な中で最も脅威が低いヘックスへ移動する(現在より安全な場合のみ)。補給移動の最終フォールバック */
+function retreatToSafest(ctx: Ctx, u: Unit): boolean {
+  const { g, side } = ctx;
+  const myTile = tileAt(g, u);
+  if (!myTile) return false;
+  const reach = reachable(g, u);
+  let best: Tile | null = null;
+  let bestThreat = threatAt(g, side, myTile, u.kind);
+  for (const [k, cost] of reach) {
+    const t = g.tiles.get(k);
+    if (!t || equals(t, u)) continue;
+    if (!fuelSafeAfter(ctx, u, t, cost)) continue;
+    if (!g.defs[u.kind].canCapture && blocksCapture(g, side, t)) continue;
+    const th = threatAt(g, side, t, u.kind);
+    if (th < bestThreat) { bestThreat = th; best = t; }
+  }
+  if (!best) return false;
+  ctx.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(best) });
+  moveUnit(g, u, best, reach.get(key(best)) ?? 0);
+  return true;
+}
+
+/**
+ * 補給地点へ近づく移動。移動したら true。
+ * 補給へ向かうユニットは単独行動で味方との連携が取れないため、通常の移動より強いガードで動く:
+ * - 拠点の選定は敵脅威マップで補正する。敵前線の後方に取り残された自townのように、
+ *   そのヘックス自体が致命傷圏内(脅威≧残HP)の拠点は選ばない。到着前に全滅するため。
+ *   残った拠点は「距離+脅威」の小さい順に選ぶ
+ * - 移動は致命傷ガードつき+脅威の減点を大きくし、できるだけ攻撃を受けないヘックスを選ぶ。
+ *   それでも進めない場合は、到達可能な中で最も安全なヘックスへ下がる(固まらないため)
+ */
 function moveTowardResupply(ctx: Ctx, u: Unit): boolean {
   const { g, side } = ctx;
-  let target: Tile | null = null;
-  let bestDist = Infinity;
+  let safe: Tile | null = null;
+  let safeScore = Infinity;
+  let any: Tile | null = null;
+  let anyScore = Infinity;
   for (const t of g.tiles.values()) {
     if (t.terrain === 'fill' || !isResupplyHex(g, side, u, t)) continue;
-    const d = distance(u, t);
-    if (d < bestDist) { bestDist = d; target = t; }
+    const th = threatAt(g, side, t, u.kind);
+    const score = distance(u, t) + th;
+    if (score < anyScore) { anyScore = score; any = t; }
+    if (th < u.hp && score < safeScore) { safeScore = score; safe = t; }
   }
-  if (!target || bestDist === 0) return false;
-  return moveTowardPoint(ctx, u, target, ctx.commander);
+  const target = safe ?? any;
+  if (!target || equals(target, u)) return false;
+  if (moveTowardPoint(ctx, u, target, ctx.commander, true, 1)) return true;
+  return retreatToSafest(ctx, u);
 }
 
 interface Scored { score: number; dest: Tile | null; cost: number; target: Unit | null }
@@ -898,9 +975,10 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
       if (!t || equals(t, u)) continue;
       if (!fuelSafeAfter(ctx, u, t, cost)) continue;
       if (blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
-      // 致命傷回避: 次ターン確実に全滅するマスへは前進しない(防衛目標のヘックス自体は除く)。
+      // 致命傷回避: 次ターン確実に全滅するマスへは前進しない。防衛目標のヘックス自体も
+      // 例外にしない(多少の損害は許容するが、全滅するマスに居座って拠点を明け渡すのは防ぐ)。
       // 攻撃位置として割に合うかどうかは、戦術フェーズが実ダメージの合計で判断する
-      if (threatAt(g, side, t, u.kind) >= u.hp && !(objective.kind === 'defend' && equals(t, objective.at))) continue;
+      if (threatAt(g, side, t, u.kind) >= u.hp) continue;
       const c = costs.get(k);
       if (c === undefined) continue;
       let score = (curCost - c) * 2;
@@ -977,8 +1055,9 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
   }
 }
 
-/** 指定地点へ、実移動コストが減る方向へ移動する。コストが減らなければ動かない */
-function moveTowardPoint(ctx: Ctx, u: Unit, point: Cube, personality: Personality, guarded = false): boolean {
+/** 指定地点へ、実移動コストが減る方向へ移動する。コストが減らなければ動かない。
+ * threatWeight は脅威の減点の重み(通常 0.2。単独で動く補給移動などは大きくする) */
+function moveTowardPoint(ctx: Ctx, u: Unit, point: Cube, personality: Personality, guarded = false, threatWeight = 0.2): boolean {
   const { g, side } = ctx;
   const costs = costMapTo(ctx, u, point);
   const cur = costs.get(key(u)) ?? Infinity;
@@ -996,7 +1075,7 @@ function moveTowardPoint(ctx: Ctx, u: Unit, point: Cube, personality: Personalit
     if (!g.defs[u.kind].canCapture && blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
     const c = costs.get(k);
     if (c === undefined || c >= cur) continue;
-    let score = (cur - c) * 2 - threatAt(g, side, t, u.kind) * 0.2 / personality.risk;
+    let score = (cur - c) * 2 - threatAt(g, side, t, u.kind) * threatWeight / personality.risk;
     if (g.defs[u.kind].domain === 'ground') score += TERRAINS[t.terrain].defense * 0.3;
     if (score > bestScore) { bestScore = score; best = t; }
   }
@@ -1123,7 +1202,7 @@ function heliRescueTarget(ctx: Ctx, heli: Unit): Unit | null {
  * 別方向の拠点が何十ターンも手つかずになるため、スコア(距離−価値ボーナス)が小さいペアから
  * 貪欲に、目標が重ならないよう配る。師団編成(護衛師団)でも使うため独立させた
  */
-function assignOccTargets(g: Game, side: Side, objectives: Objective[], scopeUnits?: Set<Unit> | null): Map<Unit, Objective> {
+function assignOccTargets(g: Game, side: Side, objectives: Objective[], scopeUnits?: Set<Unit> | null, commander: Personality = PERSONALITIES.balanced): Map<Unit, Objective> {
   const out = new Map<Unit, Objective>();
   const inScope = (u: Unit): boolean => !scopeUnits || scopeUnits.has(u);
   const objs = objectives.filter((o) => o.kind === 'capture');
@@ -1138,6 +1217,19 @@ function assignOccTargets(g: Game, side: Side, objectives: Objective[], scopeUni
   }
   pairs.sort((a, b) => a.s - b.s);
   const taken = new Set<Objective>();
+  // 優勢時は、敵首都に最も近い歩兵を(優位が大きい場合は2人まで)首都へ直行させる。
+  // 通常のスコア判定は距離が支配的で、遠い敵首都は常に後回しになり、経済的に
+  // 勝ち切った側が首都へ動かないまま打ち切りを迎えてしまうため
+  const push = pushFactor(g, side, commander);
+  const capObj = objs.find((o) => o.capital);
+  if (push >= 1.5 && capObj) {
+    const want = push >= 2.2 ? 2 : 1;
+    const byNear = [...infantries, ...carried].sort((a, b) => distance(a, capObj.at) - distance(b, capObj.at));
+    for (const inf of byNear.slice(0, want)) {
+      out.set(inf, capObj);
+      taken.add(capObj);
+    }
+  }
   for (const p of pairs) {
     if (out.has(p.inf)) continue;
     if (taken.has(p.o) && !p.o.capital) continue; // 敵首都だけは複数で向かってよい
@@ -1155,7 +1247,7 @@ function actOccupation(ctx: Ctx): void {
 
   // 目標割り当ては師団編成時に済んでいる(護衛師団と共通)。無い場合だけここで割り当てる
   if (ctx.occTargets.size === 0) {
-    for (const [k, v] of assignOccTargets(g, side, ctx.objectives, ctx.scopeUnits)) ctx.occTargets.set(k, v);
+    for (const [k, v] of assignOccTargets(g, side, ctx.objectives, ctx.scopeUnits, ctx.commander)) ctx.occTargets.set(k, v);
   }
 
   for (const inf of infantries) {
@@ -1419,6 +1511,25 @@ function airSubstituteFor(ctx: Ctx, kind: string): string | null {
 }
 
 /**
+ * 地上版の代替生産(戦闘機→ヘリの代替と同じ関係): 要求された種に資金が足りない場合、
+ * 同じカテゴリでより安い戦闘種があればそれを代替にする(例: 戦車→軽戦車)。
+ * 序盤で経済力が低いときや、師団の生産要求に資金が届かないときに使う
+ */
+function groundSubstituteFor(ctx: Ctx, kind: string): string | null {
+  const { g, side } = ctx;
+  const def = g.defs[kind];
+  if (!def || def.airportOnly || !isCombatKind(g, kind)) return null;
+  if (g.gold[side] >= def.cost) return null; // 資金が足りているなら代替しない
+  let sub: string | null = null;
+  for (const [k2, d2] of Object.entries(g.defs)) {
+    if (k2 === kind || d2.category !== def.category || d2.cost >= def.cost) continue;
+    if (!isCombatKind(g, k2)) continue;
+    if (!sub || d2.cost > g.defs[sub].cost) sub = k2; // 同カテゴリで最も高価(=素の種に最も近い性能)の安い種
+  }
+  return sub;
+}
+
+/**
  * 補給車の担当師団を確認する: 師団の構成員である補給車はその師団の担当。
  * どの師団にも属していない補給車は、最も近い占領師団の担当とする(1台につき1師団)。
  * 担当補給車がいる師団は、補給車の生産要求を出さない
@@ -1515,9 +1626,10 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       prefs.push({ kind: k, div: null });
     }
     // 空港タイプの種(戦闘機など)は、資金不足または維持上限に達している場合、
-    // 空港に縛られない航空ユニット(ヘリなど)を代替として生産する
+    // 空港に縛られない航空ユニット(ヘリなど)を代替として生産する。
+    // 地上の種も同様に、資金不足なら同カテゴリの安い戦闘種(戦車→軽戦車など)を代替にする
     for (const p of prefs) {
-      const sub = airSubstituteFor(ctx, p.kind);
+      const sub = airSubstituteFor(ctx, p.kind) ?? groundSubstituteFor(ctx, p.kind);
       if (sub) { p.orig = p.kind; p.kind = sub; }
     }
     if (prefs.length === 0) return;
@@ -1563,7 +1675,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
 type OrderMode = 'priority' | 'division' | 'division-rev';
 
 /** 戦術層(tactics.ts)へ渡すプランナー内部ヘルパー */
-const TACTICS_DEPS: TacticsDeps = { isCombatKind, isOutOfAmmoCombat, fuelSafeAfter, blocksCapture, moveTowardPoint };
+const TACTICS_DEPS: TacticsDeps = { isCombatKind, isOutOfAmmoCombat, fuelSafeAfter, blocksCapture, moveTowardPoint, threatAt };
 
 function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personality, mode: OrderMode): { actions: AiAction[]; summary: string[] } {
   const scopeUnits = opts.scopeIndices
@@ -1576,8 +1688,8 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
         airport: airportAt(g, opts.fixedObjective.at) ?? null, capital: false,
         value: 40, guard: 0, enemyCost: Infinity,
       }]
-    : buildObjectives(g, side);
-  const occTargets = opts.fixedObjective ? new Map<Unit, Objective>() : assignOccTargets(g, side, objectives, scopeUnits);
+    : buildObjectives(g, side, commander);
+  const occTargets = opts.fixedObjective ? new Map<Unit, Objective>() : assignOccTargets(g, side, objectives, scopeUnits, commander);
   const divisions = buildDivisions(g, side, objectives, commander, g.turn, scopeUnits ?? undefined, occTargets);
   const divOf = new Map<Unit, Division>();
   for (const d of divisions) for (const u of d.units) divOf.set(u, d);
@@ -1640,7 +1752,12 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
 
   // 戦術フェーズ: 師団の行動より前に、戦闘ユニットだけを師団横断で連携交戦させる。
   // 攻撃の判断はここで尽きるため、後段の actCombatUnit は移動だけを決める
-  planTactics(ctx, TACTICS_DEPS, opts.stream
+  planTactics(ctx, {
+    ...TACTICS_DEPS,
+    // 大戦果の演出は逐次実行モードでのみ通知する(非逐次では試行が複数回走り、
+    // 採用されなかった試行のセリフまで合成が始まってしまうため)
+    notifyCheer: opts.stream && opts.onCheer ? (line) => opts.onCheer!(line) : undefined,
+  }, opts.stream
     ? () => !!(opts.shouldStop?.() || (opts.deadlineMs !== undefined && Date.now() > opts.deadlineMs))
     : undefined);
   flush();
@@ -1659,7 +1776,7 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
 
   // 最終フェーズ: 生産。戦闘結果(損害・撃破)が確定した盤面で、不足種別を選び直す
   if (!g.over) {
-    const freshObjectives = opts.fixedObjective ? objectives : buildObjectives(g, side);
+    const freshObjectives = opts.fixedObjective ? objectives : buildObjectives(g, side, commander);
     const freshDivisions = buildDivisions(g, side, freshObjectives, commander, g.turn, scopeUnits ?? undefined, occTargets);
     planProduction(ctx, freshDivisions);
   }
@@ -1747,14 +1864,14 @@ export function playTurn(g: Game, side: Side, opts: PlanOptions = {}): PlanResul
   if (narrate) {
     const objectives = opts.fixedObjective
       ? [{ name: opts.fixedObjective.name }]
-      : buildObjectives(g, side).filter((o) => o.kind === 'capture').slice(0, 3);
+      : buildObjectives(g, side, commander).filter((o) => o.kind === 'capture').slice(0, 3);
     const names = objectives.map((o) => o.name).join('、');
     narrate(`目標は ${names || '現状維持'} だ。`);
     const confObjectives = opts.fixedObjective
       ? [{ kind: 'capture', at: opts.fixedObjective.at, name: opts.fixedObjective.name, town: null, airport: null, capital: false, value: 40, guard: 0, enemyCost: Infinity } as Objective]
-      : buildObjectives(g, side);
+      : buildObjectives(g, side, commander);
     const divisions = buildDivisions(g, side, confObjectives, commander, g.turn, undefined,
-      opts.fixedObjective ? undefined : assignOccTargets(g, side, confObjectives));
+      opts.fixedObjective ? undefined : assignOccTargets(g, side, confObjectives, null, commander));
     divisions.filter((d) => d.units.length > 0).slice(0, 4).forEach((d, i) => {
       narrate(`第${i + 1}師団、${d.objective.name}方面。${d.units.length}部隊。`);
     });

@@ -3,7 +3,7 @@ import {
   attack, canAttackTarget, cargoList, confirmUnit, moveUnit, pickWeapon, pickWeaponAfterMove,
   calcDamage, reachable,
 } from '../../rules';
-import { airportAt, liveUnits, tileAt, townAt } from '../../state';
+import { airportAt, capitalOf, liveUnits, tileAt, townAt, townIncome } from '../../state';
 import { TERRAINS } from '../../terrain';
 import type { Cube, Game, Side, Tile, Unit, WeaponDef } from '../../types';
 import type { AiAction, Personality } from '../types';
@@ -27,6 +27,13 @@ import type { Ctx } from './planner';
  *    (1体だけの損失計算はしない)
  * 5. 交戦圏外でも、孤立した敵(反撃以外に次ターンの報復が届かない敵)への攻撃は
  *    1対1の実数比較で判断する。戦闘機の単独特攻もこの枠組みで扱う。
+ *    孤立していなくても、反撃+全敵からの報復が1HP分以下の「損害がほぼない攻撃」
+ *    (フリーショット)は実行する。占領役の撃破には、奪えたであろう town の
+ *    収入5ターン分を上乗せして評価する(歩兵は素のコストが安く、誰も仕掛けないため)。
+ * 6. 踏み込みの判断は、戦力・経済力(保有ユニット+占領 town の収入)で優位な側ほど
+ *    損失を割り引く。劣位な側には補正を掛けない。
+ * 7. ヒット&アウェイ: 突出して孤立したユニットが、その場に留まれば全滅する見込みの
+ *    場合は、フェーズの冒頭で速やかに後退させる。
  *
  * 評価はミラー盤面へ実エンジンで適用して行い、見送る場合はユニットオブジェクトを
  * 保持したまま値を書き戻す(師団などの参照を壊さないため)。
@@ -38,6 +45,13 @@ export interface TacticsDeps {
   fuelSafeAfter(ctx: Ctx, u: Unit, dest: Tile, cost: number): boolean;
   blocksCapture(g: Game, side: Side, t: Tile): boolean;
   moveTowardPoint(ctx: Ctx, u: Unit, point: Cube, personality: Personality, guarded?: boolean): boolean;
+  threatAt(g: Game, side: Side, at: Cube, kind: string): number;
+  /**
+   * 大戦果の演出セリフの通知(任意)。交戦が確定した瞬間に呼ばれ、受け手は
+   * 直ちに音声合成を始める。再生は行動リスト内の { type: 'cheer' } マーカーが
+   * 実行された時点で行われる。逐次実行モードでのみ planner が注入する
+   */
+  notifyCheer?: (line: string) => void;
 }
 
 /** 基準ヘックスから戦術エリアとする距離 */
@@ -154,11 +168,27 @@ function predictCounterLoss(g: Game, attacker: Unit, dest: Tile | null, target: 
   return loss;
 }
 
+/**
+ * 占領役を撃破する追加価値: その歩兵が奪えたであろう town の収入5ターン分。
+ * 歩兵自体のコストは安く、素の価値計算だけでは誰も仕掛けないため
+ */
+function captureDenialPremium(g: Game, target: Unit): number {
+  const def = g.defs[target.kind];
+  if (!def.canCapture) return 0;
+  let best = 0;
+  for (const t of g.towns) {
+    if (t.owner === target.side) continue;
+    if (distance(target, t.at) > def.move * 2) continue;
+    best = Math.max(best, townIncome(t.population));
+  }
+  return best * 5;
+}
+
 /** 与ダメージ側の戦果(予測)。搭載ユニットへの巻き添えも概算で含める */
 function predictGain(g: Game, target: Unit, dmg: number): number {
   let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
   if (dmg >= target.hp) {
-    gain += killBonus(g, target.kind);
+    gain += killBonus(g, target.kind) + captureDenialPremium(g, target);
     for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind) + killBonus(g, c.kind);
   } else {
     for (const c of cargoList(g, target)) {
@@ -286,6 +316,22 @@ function retaliationLoss(ctx: Ctx, participants: Unit[]): number {
   return loss;
 }
 
+/** 陣営の総合力: 保有ユニットのコスト合計 + 占領 town の収入×10(経済力の重み) */
+function sidePower(g: Game, side: Side): number {
+  let p = 0;
+  for (const u of liveUnits(g, side)) p += g.defs[u.kind].cost;
+  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population) * 10;
+  return p;
+}
+
+/** 自軍が優位なほど損失を割り引く係数(1〜3)。互角・劣位では 1(補正なし) */
+function advantageFactor(ctx: Ctx): number {
+  const own = sidePower(ctx.g, ctx.side);
+  const foeP = sidePower(ctx.g, ctx.foe);
+  if (foeP <= 0) return 3;
+  return Math.min(3, Math.max(1, own / foeP));
+}
+
 // ---------- 交戦の評価と実行 ----------
 
 interface EngagementResult {
@@ -293,6 +339,12 @@ interface EngagementResult {
   participants: Unit[];
   /** 追従対象になり得る、参加しなかった近傍ユニット */
   bystanders: Unit[];
+  /** 実測の戦果(敵に与えた経済価値損失、gold換算) */
+  gain: number;
+  /** 実測の損失(反撃+次のターンの集中報復、gold換算) */
+  loss: number;
+  /** この交戦で攻撃した自軍ユニットの数 */
+  attackers: number;
 }
 
 interface Buf { actions: AiAction[]; summary: string[] }
@@ -304,6 +356,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   const target = opt.target;
   const friendliesBefore = new Map<Unit, number>(liveUnits(g, ctx.side).map((x) => [x, x.hp]));
   const targetBefore = target.hp;
+  const denial = captureDenialPremium(g, target);
   const cargoBefore = new Map<Unit, number>(cargoList(g, target).map((c) => [c, c.hp]));
   if (opt.dest && !equals(opt.dest, u)) {
     buf.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(opt.dest) });
@@ -316,7 +369,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
     attack(g, u, target);
     gain += Math.max(0, targetBefore - Math.max(0, target.hp)) * perHp(g, target.kind);
     if (targetBefore > 0 && target.hp <= 0) {
-      gain += killBonus(g, target.kind);
+      gain += killBonus(g, target.kind) + denial;
       buf.summary.push(`敵の${g.defs[target.kind].name}を撃破`);
     }
     for (const [c, hp] of cargoBefore) {
@@ -380,13 +433,15 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   }
   if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
   loss += retaliationLoss(ctx, participants);
-  const net = gain * commander.aggression - loss * commander.defense;
+  // 踏み込みの判断は、戦力・経済力で優位な側ほどリスクを軽視する(性格の risk でも補正)。
+  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける
+  const net = gain * commander.aggression - (loss * commander.defense) / (commander.risk * advantageFactor(ctx));
   if (net <= 0) { loadState(g, saved); return null; }
 
   ctx.actions.push(...buf.actions);
   ctx.summary.push(...buf.summary);
   const bystanders = friendlyPool(ctx, deps).filter((u) => !used.has(u));
-  return { refAt, participants, bystanders };
+  return { refAt, participants, bystanders, gain, loss, attackers: participants.length };
 }
 
 /** 突破口候補(基準ユニット)を優先度つきで列挙する */
@@ -449,7 +504,41 @@ function isIsolatedTarget(ctx: Ctx, u: Unit, dest: Tile | null, target: Unit): b
   return isolated;
 }
 
-/** 交戦圏外の戦闘ユニットによる、孤立した敵への攻撃。1対1の実数比較で判断する */
+/**
+ * dest にいる自軍ユニットが次ターンに受ける報復の総価値(全敵の最良攻撃。集中も考慮する)。
+ * 標的が攻撃で受けるダメージは、呼び出し側が一時的に反映してから呼ぶこと
+ */
+function fullRetaliation(ctx: Ctx, u: Unit, dest: Tile | null): number {
+  const { g, foe } = ctx;
+  const savedPos = { x: u.x, y: u.y, z: u.z };
+  const pos: Cube = dest ?? u;
+  u.x = pos.x; u.y = pos.y; u.z = pos.z;
+  const dmgs: number[] = [];
+  for (const e of liveUnits(g, foe)) {
+    if (e.carriedBy || e.hp <= 0 || g.defs[e.kind].weapons.length === 0) continue;
+    const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
+    if (distance(e, u) > g.defs[e.kind].move + maxRange + 1) continue;
+    const r = enemyBestAttack(g, e, u);
+    if (r.dmg > 0) dmgs.push(r.dmg);
+  }
+  dmgs.sort((a, b) => b - a);
+  let hp = u.hp;
+  let loss = 0;
+  for (const dmg of dmgs) {
+    if (hp <= 0) break;
+    loss += Math.min(dmg, hp) * perHp(g, u.kind) + (dmg >= hp ? killBonus(g, u.kind) : 0);
+    hp = Math.max(0, hp - dmg);
+  }
+  u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
+  return loss;
+}
+
+/**
+ * 交戦圏外の戦闘ユニットによる単独攻撃。2つの経路で判断する:
+ * - 孤立した敵への攻撃: 反撃+標的自身の報復まで含めた1対1の実数比較
+ * - フリーショット: 孤立していなくても、反撃+全敵からの報復が自軍1HP分の価値以下なら
+ *   「損害がほぼない攻撃」として実行する(射程内の敵歩兵を誰も撃たない問題への対策)
+ */
 function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
   const { g, commander } = ctx;
   const foes = liveUnits(g, ctx.foe).filter((e) => !e.carriedBy);
@@ -459,20 +548,32 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
     let best: AttackOption | null = null;
     let bestNet = 0;
     for (const opt of attackOptions(ctx, deps, u, foes)) {
-      if (!isIsolatedTarget(ctx, u, opt.dest, opt.target)) continue;
-      let loss = opt.counterLoss;
-      if (opt.dmg < opt.target.hp) {
-        // 生き残った標的自身による次ターンの報復(標的は移動して攻撃できる)
-        const savedPos = { x: u.x, y: u.y, z: u.z };
-        const pos: Cube = opt.dest ?? u;
-        u.x = pos.x; u.y = pos.y; u.z = pos.z;
-        const savedHp = opt.target.hp;
-        opt.target.hp = savedHp - opt.dmg;
-        loss += enemyBestAttack(g, opt.target, u).value;
-        opt.target.hp = savedHp;
-        u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
+      let net = -Infinity;
+      if (isIsolatedTarget(ctx, u, opt.dest, opt.target)) {
+        let loss = opt.counterLoss;
+        if (opt.dmg < opt.target.hp) {
+          // 生き残った標的自身による次ターンの報復(標的は移動して攻撃できる)
+          const savedPos = { x: u.x, y: u.y, z: u.z };
+          const pos: Cube = opt.dest ?? u;
+          u.x = pos.x; u.y = pos.y; u.z = pos.z;
+          const savedHp = opt.target.hp;
+          opt.target.hp = savedHp - opt.dmg;
+          loss += enemyBestAttack(g, opt.target, u).value;
+          opt.target.hp = savedHp;
+          u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
+        }
+        net = opt.gain * commander.aggression - loss * commander.defense;
       }
-      const net = opt.gain * commander.aggression - loss * commander.defense;
+      // フリーショット(全敵からの報復込みで、損失が1HP分以下)
+      {
+        const savedHp = opt.target.hp;
+        opt.target.hp = savedHp - opt.dmg; // 撃破した標的は報復側から外れ、残った標的は弱体化する
+        const totalLoss = opt.counterLoss + fullRetaliation(ctx, u, opt.dest);
+        opt.target.hp = savedHp;
+        if (totalLoss <= perHp(g, u.kind) && opt.gain - totalLoss > 0) {
+          net = Math.max(net, opt.gain - totalLoss);
+        }
+      }
       if (net > bestNet) { bestNet = net; best = opt; }
     }
     if (best) {
@@ -485,15 +586,78 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
   }
 }
 
+// ---------- ヒット&アウェイ ----------
+
+/**
+ * 前ターンに突出して攻撃したユニットが、孤立したまま高脅威のヘックスに留まっている場合は
+ * 速やかに後退させる(現状はヒットだけでアウェイがなかった)。
+ * 条件: 距離3以内に他の自軍ユニットがおらず、今いるヘックスの脅威が残HP以上
+ * (=その場に留まれば次ターンにほぼ確実に全滅する)。首都の守備だけは例外とする
+ */
+function planWithdrawals(ctx: Ctx, deps: TacticsDeps): void {
+  const { g, side } = ctx;
+  const capital = capitalOf(g, side);
+  for (const u of friendlyPool(ctx, deps)) {
+    if (g.over) break;
+    if (u.moved || u.acted || u.hp <= 0) continue;
+    const myTile = tileAt(g, u);
+    if (!myTile) continue;
+    if (capital && equals(myTile, capital)) continue; // 首都の守備は離れない(陥落=即敗北のため)
+    const supported = liveUnits(g, side).some((x) => x !== u && !x.carriedBy && x.hp > 0 && distance(x, u) <= 3);
+    if (supported) continue;
+    const threat = deps.threatAt(g, side, myTile, u.kind);
+    if (threat < u.hp) continue;
+    // 後退先: 到達可能な範囲で最も脅威が低いヘックス(現在より下がる場合のみ動く)。
+    // 同程度なら自軍の味方に近い方を選ぶ
+    const reach = reachable(g, u);
+    let best: Tile | null = null;
+    let bestThreat = threat;
+    let bestNear = Infinity;
+    for (const [k, cost] of reach) {
+      const t = g.tiles.get(k);
+      if (!t || equals(t, u)) continue;
+      if (!deps.fuelSafeAfter(ctx, u, t, cost)) continue;
+      if (deps.blocksCapture(g, side, t)) continue;
+      const th = deps.threatAt(g, side, t, u.kind);
+      if (th > bestThreat) continue;
+      let near = Infinity;
+      for (const x of liveUnits(g, side)) {
+        if (x === u || x.carriedBy || x.hp <= 0) continue;
+        near = Math.min(near, distance(x, t));
+      }
+      if (th < bestThreat || near < bestNear) { best = t; bestThreat = th; bestNear = near; }
+    }
+    if (best) {
+      ctx.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(best) });
+      moveUnit(g, u, best, reach.get(key(best)) ?? 0);
+      if (!u.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); }
+    }
+  }
+}
+
 // ---------- 本体 ----------
 
 /**
- * 戦術フェーズ。交戦→追従→単独攻撃の順に処理し、参加したユニットは行動済みにして返す。
+ * 戦術フェーズ。後退→交戦→追従→単独攻撃の順に処理し、参加したユニットは行動済みにして返す。
  * 師団の行動(戦略フェーズ)より前に呼ぶこと。
  */
+/** 大戦果の演出セリフ(司令官の性格別、一言) */
+const CHEER_LINES: Record<string, string> = {
+  'バランス型': '大戦果！',
+  '好戦的': 'やったぜ！',
+  '守り重視': '完璧な連携だ！',
+  '補給重視': '損耗比よし、大戦果！',
+  '奇策好き': 'してやったり！',
+  'そそっかしい': 'おっと、大戦果！',
+};
+function cheerLineFor(commander: Personality): string {
+  return CHEER_LINES[commander.name] ?? '大戦果！';
+}
+
 export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => boolean): void {
   const { g } = ctx;
   const t0 = Date.now();
+  planWithdrawals(ctx, deps);
   const groundMoves = Object.values(g.defs).filter((d) => d.domain === 'ground').map((d) => d.move).sort((a, b) => a - b);
   const medGround = groundMoves.length ? groundMoves[Math.floor(groundMoves.length / 2)] : 5;
   const engagedAt: Cube[] = [];
@@ -510,6 +674,15 @@ export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => bool
     }
     if (!accepted) break;
     engagedAt.push(accepted.refAt);
+    // 大戦果の演出: 3ユニット以上の連続攻撃で、敵に味方の2倍以上の経済価値損失を
+    // 与えた交戦が成立するたびに、セリフの合成開始を通知し、交戦の行動の直後
+    // (追従移動より前)に再生マーカーを置く。再生はマーカーの実行時点
+    // =その交戦の移動・戦闘アニメーションが終わった後に行われる
+    if (deps.notifyCheer && accepted.attackers >= 3
+      && accepted.gain > 0 && accepted.gain >= accepted.loss * 2) {
+      deps.notifyCheer(cheerLineFor(ctx.commander));
+      ctx.actions.push({ type: 'cheer' });
+    }
     // 追従: エリアへ到達できるだけの近傍ユニットを前進させ、参加ユニット群を孤立させない。
     // この移動に1体ごとの損失計算はしない(地形と致命傷回避は moveTowardPoint 側の物差しに従う)
     for (const u of accepted.bystanders) {

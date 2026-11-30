@@ -224,6 +224,10 @@ interface SpeechItem {
   blob?: Promise<Blob>;
   /** 待ち行列から外された行は再生しない */
   dropped?: boolean;
+  /** speakDeferred の識別子 */
+  id?: number;
+  /** 再生保留中。合成だけ先に進め、releaseDeferred で再生を解禁する */
+  deferred?: boolean;
 }
 let nextSeq = 0;
 
@@ -237,7 +241,7 @@ let playingItem: SpeechItem | null = null;
 function pickNext(exclude?: SpeechItem): SpeechItem | null {
   let best: SpeechItem | null = null;
   for (const item of queue) {
-    if (item.dropped || item === exclude) continue;
+    if (item.dropped || item.deferred || item === exclude) continue;
     if (!best || item.prio < best.prio || (item.prio === best.prio && item.seq < best.seq)) best = item;
   }
   return best;
@@ -431,6 +435,32 @@ export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel:
   void pump();
 }
 
+let nextDeferredId = 1;
+
+/**
+ * 再生を保留したまま合成だけを始める(大戦果の演出用)。
+ * アルゴリズムが確定した時点で合成を始め、対応する場面のアニメーションが
+ * 終わった時点で releaseDeferred を呼んで再生する。優先度は最上位(作戦目標級)
+ * なので、解禁されれば次の行としてすぐ喋る。戻り値は識別子
+ */
+export function speakDeferred(text: string, speaker: number = FALLBACK_SPEAKER, channel: SpeechChannel = 'enemy', stamp = 0): number {
+  startWatchdog();
+  markProgress();
+  const id = nextDeferredId++;
+  queue.push({ text, speaker, channel, prio: 0, seq: nextSeq++, stamp, id, deferred: true });
+  ensureSynthesis();
+  return id;
+}
+
+/** speakDeferred で保留した行の再生を解禁する。既に破棄・再生済みなら何もしない */
+export function releaseDeferred(id: number): void {
+  const item = queue.find((q) => q.id === id);
+  if (!item || !item.deferred) return;
+  item.deferred = false;
+  markProgress();
+  void pump();
+}
+
 /** 古いターン印の待ち行列を外す。相手ターンへ1回食い込むのは許容するが、
  * 自分のターンが再び来た時点で、自分の前ターン以前のセリフは破棄する */
 export function dropStaleQueue(minStamp: number): void {
@@ -475,6 +505,7 @@ function startWatchdog(): void {
     if (Date.now() - lastProgressAt < 15000) return;
     let worst: SpeechItem | null = null;
     for (const q of queue) {
+      if (q.deferred) continue; // 再生保留中の行は意図的に待たせているので切り捨てない
       if (!worst || q.prio > worst.prio || (q.prio === worst.prio && q.seq < worst.seq)) worst = q;
     }
     if (!worst) return;

@@ -13,7 +13,7 @@ import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptu
 import { airportAt, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playTurnSfx } from './audio/sfx';
-import { checkVoicevox, dropQueuedPrio, dropStaleQueue, setSpeechListener, setVoiceErrorHandler, speak, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
+import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferred, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
 import { DEFAULT_SETTINGS, type GameSettings } from './game/types';
@@ -199,6 +199,26 @@ function narrate(g: Game, line: string, channel: SpeechChannel = 'enemy', prio?:
   speak(line, speaker, channel, p, speechPhase);
 }
 
+/** 大戦果の演出: 合成を先行させた保留中のセリフ(コンボが決まるたびに1つ。マーカーと同順の FIFO) */
+let pendingCheers: Array<{ id: number; line: string }> = [];
+
+/** アルゴリズム確定の通知を受けて、直ちに音声合成だけを始める(再生はまだしない) */
+function prepareCheer(g: Game, line: string, channel: SpeechChannel): void {
+  if (!g.settings.voice) { pendingCheers.push({ id: -1, line }); return; }
+  const speaker = channel === 'ally'
+    ? allyStyleSpeaker(g.allySpeaker ?? g.settings.voiceSpeakerAlly, line)
+    : g.settings.voiceSpeaker;
+  pendingCheers.push({ id: speakDeferred(line, speaker, channel, speechPhase), line });
+}
+
+/** 交戦の移動・戦闘アニメーションが終わった時点(cheer マーカーの実行)で字幕を出し、音声を解禁する */
+function releaseCheer(g: Game): void {
+  const c = pendingCheers.shift();
+  if (!c) return;
+  if (g.settings.subtitles) hud.appendLog(c.line);
+  if (c.id >= 0) releaseDeferred(c.id);
+}
+
 /** ターン印: 半ターンごとに増える。自分のターンが再び来たら前ターン以前の行を破棄するために使う */
 let speechPhase = 0;
 
@@ -373,6 +393,7 @@ interface ExecSpec {
  * 思考(Worker)と実行(メイン)は並行して進み、両方終わったら戻る
  */
 async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs' | 'map'>, channel: SpeechChannel = 'enemy', exec?: ExecSpec): Promise<void> {
+  pendingCheers = []; // 前ターンの保留セリフが残っていたら破棄する(音声側はターン印で掃除される)
   const save = makeSaveData(g);
   const alive = g.units.filter((u) => u.hp > 0);
   const toLive = (i: number): number => (alive[i] ? g.units.indexOf(alive[i]) : -1);
@@ -400,6 +421,8 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
         const c = toLive(a.carrier);
         return c >= 0 ? { ...a, carrier: c } : null;
       }
+      case 'cheer':
+        return a;
     }
   };
 
@@ -424,6 +447,12 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
       }
       while (queue.length > 0 && !g.over && !exec?.cancelled?.()) {
         const a = queue.shift()!;
+        if (a.type === 'cheer') {
+          // 大戦果マーカー: その交戦のアニメーションが終わった合図。字幕+音声を解禁する
+          releaseCheer(g);
+          await sleep(ENEMY_STEP_DELAY_MS);
+          continue;
+        }
         if (exec && (exec.side === 'e' || exec.follow)) {
           const subject: Tile | Unit | undefined = a.type === 'produce'
             ? g.tiles.get(a.hex)
@@ -453,6 +482,7 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
         narrate(g, line, channel);
       },
       enqueue,
+      (line) => { prepareCheer(g, line, channel); },
     );
     // 逐次実行でなかった場合(念のための互換): 残りの行動をキューへ入れる
     for (const a of res.actions) enqueue(a);
@@ -809,6 +839,11 @@ const hud = createHud({
   onStopSpectate: () => {
     stopSpectate();
   },
+});
+
+// カメラのスクロール・ズームに全体図の表示枠を追随させる
+renderer.setCameraMoveHandler(() => {
+  if (game) hud.drawMinimap(game, renderer.getViewport(), renderer.worldSize());
 });
 
 const inputDeps: InputDeps = { getGame: current, refresh };

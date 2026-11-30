@@ -47,6 +47,53 @@
         }
       ]
     },
+    "ground_armored_car": {
+      "name": "装甲車",
+      "short": "装",
+      "hp": 10,
+      "move": 6,
+      "defense": 3,
+      "cost": 400,
+      "fuel": 40,
+      "domain": "ground",
+      "category": "tank",
+      "model": "armored_car",
+      "canCapture": false,
+      "moveSfx": "track",
+      "weapons": [
+        {
+          "name": "主砲",
+          "power": 6,
+          "minRange": 1,
+          "range": 1,
+          "ammo": 4,
+          "sfx": "cannon",
+          "vs": {
+            "sam": 1.5,
+            "tank": 1,
+            "infantry": 1.2,
+            "supply": 1.2,
+            "truck": 1.2
+          }
+        },
+        {
+          "name": "機銃",
+          "power": 2,
+          "minRange": 1,
+          "range": 1,
+          "ammo": -1,
+          "sfx": "gun",
+          "vs": {
+            "infantry": 1,
+            "supply": 1,
+            "tank": 0.2,
+            "sam": 0.5,
+            "truck": 0.5,
+            "heli": 0.2
+          }
+        }
+      ]
+    },
     "ground_sam": {
       "name": "対空ミサイル",
       "short": "空",

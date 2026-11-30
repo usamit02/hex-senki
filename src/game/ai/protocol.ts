@@ -39,7 +39,7 @@ export interface AiThinkResult {
 /** Worker 側が Comlink で公開する API */
 export interface AiWorkerApi {
   ping(): Promise<string>;
-  think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void): Promise<AiThinkResult>;
+  think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void, onCheer?: (line: string) => void): Promise<AiThinkResult>;
   /** プレイヤー側委任の「もう打ってよい」。進行中の思考を最良プランで打ち切る */
   requestStop(): Promise<void>;
 }

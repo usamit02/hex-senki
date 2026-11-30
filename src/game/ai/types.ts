@@ -13,7 +13,10 @@ export type AiAction =
   | { type: 'attack'; unit: number; target: number }
   | { type: 'board'; unit: number; carrier: number }
   | { type: 'disembark'; carrier: number; hex: string }
-  | { type: 'confirm'; unit: number };
+  | { type: 'confirm'; unit: number }
+  /** 大戦果の演出マーカー(盤面は変えない)。このマーカーが実行キューで処理された時点で、
+   * onCheer で先に合成を始めておいたセリフを再生する */
+  | { type: 'cheer' };
 
 /** 司令官の性格。評価関数の重みとして効く(ルールは変えない) */
 export interface Personality {
@@ -44,6 +47,12 @@ export interface PlanOptions {
   fixedObjective?: { at: Cube; name: string };
   /** 思考の言語化(字幕ログ・VOICEVOX 用)。作戦の節目で呼ばれる */
   onNarration?: (line: string) => void;
+  /**
+   * 大戦果の演出セリフ。戦術アルゴリズムが確定した瞬間に呼ばれ、受け手は
+   * 直ちに音声合成を始める。実際の再生は、行動リスト内の { type: 'cheer' }
+   * マーカーが実行された時点(その交戦の移動・戦闘アニメーション完了後)に行う
+   */
+  onCheer?: (line: string) => void;
   /** プレイヤー側委任の「もう打ってよい」。true を返したら最良プランで打ち切る */
   shouldStop?: () => boolean;
   /**

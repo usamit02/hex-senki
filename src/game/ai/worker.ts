@@ -39,7 +39,7 @@ const api: AiWorkerApi = {
     stopRequested = true;
   },
 
-  async think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void): Promise<AiThinkResult> {
+  async think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void, onCheer?: (line: string) => void): Promise<AiThinkResult> {
     stopRequested = false;
     const entry = aiEntry(req.ai);
     const mod = AI_MODULES[entry.id] ?? AI_MODULES.v29;
@@ -55,6 +55,7 @@ const api: AiWorkerApi = {
       scopeIndices: req.scopeIndices,
       fixedObjective: req.fixedObjective,
       onNarration,
+      onCheer,
       shouldStop: () => stopRequested,
       stream,
       onAction: stream ? onAction : undefined,
