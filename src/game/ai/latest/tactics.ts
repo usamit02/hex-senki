@@ -1,0 +1,526 @@
+import { distance, equals, key } from '../../hex';
+import {
+  attack, canAttackTarget, cargoList, confirmUnit, moveUnit, pickWeapon, pickWeaponAfterMove,
+  calcDamage, reachable,
+} from '../../rules';
+import { airportAt, liveUnits, tileAt, townAt } from '../../state';
+import { TERRAINS } from '../../terrain';
+import type { Cube, Game, Side, Tile, Unit, WeaponDef } from '../../types';
+import type { AiAction, Personality } from '../types';
+import type { Ctx } from './planner';
+
+/**
+ * 戦術層(連携交戦)。師団(戦略層)は無視し、戦闘ユニットだけを師団横断で参加させる。
+ *
+ * 従来の戦術判断は、ユニット1体が「自分の戦果」と「敵複数から受ける見込み損失」を
+ * 脅威ペナルティ(係数0.22)で比較していたため、孤立した敵以外にはほぼ攻撃できず、
+ * 両軍が距離を保ったまま睨み合う展開になっていた。本モジュールでは代わりに:
+ *
+ * 1. 突破口の候補(基準ユニット)を最大3つ選ぶ。town の上や山・森など防御側に有利な
+ *    地形にいる最前線の敵を優先する。
+ * 2. 候補ごとに、その周辺(戦術エリア)へ今ターン攻撃できる自軍戦闘ユニットと、
+ *    エリア内の敵だけに絞り、実ダメージ(決定論戦闘)で連携攻撃の順序を組み立てる。
+ *    撃破で空いたヘックスや ZOC の変化は、実エンジンに適用しながら逐次反映する。
+ * 3. 戦果の合計と損失(反撃の実ダメージ+生き残った敵が次ターンに与える実ダメージ)を
+ *    ゴールド換算で比較し、見合う候補だけを実行する。係数による割引はしない。
+ * 4. 交戦に参加できなかった近傍の戦闘ユニットは、孤立防止のためエリアへ追従させる。
+ *    (1体だけの損失計算はしない)
+ * 5. 交戦圏外でも、孤立した敵(反撃以外に次ターンの報復が届かない敵)への攻撃は
+ *    1対1の実数比較で判断する。戦闘機の単独特攻もこの枠組みで扱う。
+ *
+ * 評価はミラー盤面へ実エンジンで適用して行い、見送る場合はユニットオブジェクトを
+ * 保持したまま値を書き戻す(師団などの参照を壊さないため)。
+ */
+
+export interface TacticsDeps {
+  isCombatKind(g: Game, kind: string): boolean;
+  isOutOfAmmoCombat(g: Game, u: Unit): boolean;
+  fuelSafeAfter(ctx: Ctx, u: Unit, dest: Tile, cost: number): boolean;
+  blocksCapture(g: Game, side: Side, t: Tile): boolean;
+  moveTowardPoint(ctx: Ctx, u: Unit, point: Cube, personality: Personality, guarded?: boolean): boolean;
+}
+
+/** 基準ヘックスから戦術エリアとする距離 */
+const AREA_R = 2;
+/** 比較検討する基準ユニットの数 */
+const MAX_CANDIDATES = 3;
+/** 1ターンに実施する交戦の上限 */
+const MAX_ENGAGEMENTS = 3;
+/** 1交戦に参加させる自軍ユニットの上限 */
+const MAX_ATTACKERS = 8;
+/** 戦術評価に使う時間の目安(これを超えたら新しい交戦・候補の評価を始めない) */
+const TIME_BUDGET_MS = 8000;
+
+const idxOf = (g: Game, u: Unit): number => g.units.indexOf(u);
+/** 1HPあたりの価値(ゴールド換算)。戦果と損失を同じ通貨で比べるために使う */
+const perHp = (g: Game, kind: string): number => g.defs[kind].cost / g.defs[kind].hp;
+/** 撃破ボーナス(既存の攻撃評価と同じ 0.6 × コスト) */
+const killBonus = (g: Game, kind: string): number => g.defs[kind].cost * 0.6;
+
+// ---------- 評価用の一時適用と巻き戻し(オブジェクト同一性を保つ) ----------
+
+interface SavedUnit {
+  hp: number; ammo: Record<string, number>; fuel: number;
+  x: number; y: number; z: number; moved: boolean; acted: boolean; from: Unit['from'];
+}
+interface SavedState {
+  units: SavedUnit[];
+  townOwners: Array<Side | null>;
+  airportOwners: Array<Side | null>;
+  cityOwners: Array<[string, Side | null]>;
+  gold: Record<Side, number>;
+  over: boolean;
+}
+
+function saveState(g: Game): SavedState {
+  return {
+    units: g.units.map((u) => ({
+      hp: u.hp, ammo: { ...u.ammo }, fuel: u.fuel, x: u.x, y: u.y, z: u.z,
+      moved: u.moved, acted: u.acted, from: u.from,
+    })),
+    townOwners: g.towns.map((t) => t.owner),
+    airportOwners: g.airports.map((a) => a.owner),
+    cityOwners: [...g.tiles.values()].filter((t) => t.city).map((t) => [key(t), t.city!.owner] as [string, Side | null]),
+    gold: { ...g.gold },
+    over: g.over,
+  };
+}
+
+function loadState(g: Game, s: SavedState): void {
+  g.units.forEach((u, i) => {
+    const v = s.units[i];
+    if (!v) return;
+    u.hp = v.hp; u.ammo = { ...v.ammo }; u.fuel = v.fuel;
+    u.x = v.x; u.y = v.y; u.z = v.z; u.moved = v.moved; u.acted = v.acted; u.from = v.from;
+  });
+  g.towns.forEach((t, i) => { t.owner = s.townOwners[i]; });
+  g.airports.forEach((a, i) => { a.owner = s.airportOwners[i]; });
+  for (const [k, owner] of s.cityOwners) {
+    const t = g.tiles.get(k);
+    if (t?.city) t.city.owner = owner;
+  }
+  g.gold = { ...s.gold };
+  g.over = s.over;
+}
+
+// ---------- 候補ユニットの絞り込み ----------
+
+/** 戦術フェーズに参加できる自軍戦闘ユニットか(師団は無視する) */
+function isTacticsUnit(ctx: Ctx, deps: TacticsDeps, u: Unit): boolean {
+  const { g, side } = ctx;
+  if (u.hp <= 0 || u.acted || u.carriedBy) return false;
+  if (ctx.scopeUnits && !ctx.scopeUnits.has(u)) return false;
+  if (!deps.isCombatKind(g, u.kind)) return false;
+  if (cargoList(g, u).length > 0) return false; // 歩兵搭載中は輸送役に徹する
+  if (deps.isOutOfAmmoCombat(g, u)) return false; // 弾切れは単独補給フェーズの担当
+  return u.side === side;
+}
+
+function friendlyPool(ctx: Ctx, deps: TacticsDeps): Unit[] {
+  return liveUnits(ctx.g, ctx.side).filter((u) => isTacticsUnit(ctx, deps, u));
+}
+
+// ---------- 攻撃選択肢 ----------
+
+interface AttackOption {
+  attacker: Unit;
+  /** 移動先。null は現在位置から攻撃 */
+  dest: Tile | null;
+  cost: number;
+  target: Unit;
+  dmg: number;
+  /** 与ダメージ+撃破ボーナスのゴールド換算(予測) */
+  gain: number;
+  /** 反撃で受ける損失のゴールド換算(予測) */
+  counterLoss: number;
+}
+
+/** 攻撃側が dest にいるものとして、反撃損失を実ダメージで予測する */
+function predictCounterLoss(g: Game, attacker: Unit, dest: Tile | null, target: Unit, dmg: number): number {
+  if (!g.settings.counter || dmg >= target.hp) return 0;
+  const savedPos = { x: attacker.x, y: attacker.y, z: attacker.z };
+  const savedHp = target.hp;
+  if (dest) { attacker.x = dest.x; attacker.y = dest.y; attacker.z = dest.z; }
+  target.hp = savedHp - dmg;
+  let loss = 0;
+  const cw = pickWeapon(g, target, attacker);
+  if (cw) {
+    const counter = calcDamage(g, target, attacker, cw, true);
+    loss = Math.min(counter, attacker.hp) * perHp(g, attacker.kind);
+    if (counter >= attacker.hp) loss += killBonus(g, attacker.kind);
+  }
+  target.hp = savedHp;
+  attacker.x = savedPos.x; attacker.y = savedPos.y; attacker.z = savedPos.z;
+  return loss;
+}
+
+/** 与ダメージ側の戦果(予測)。搭載ユニットへの巻き添えも概算で含める */
+function predictGain(g: Game, target: Unit, dmg: number): number {
+  let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
+  if (dmg >= target.hp) {
+    gain += killBonus(g, target.kind);
+    for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind) + killBonus(g, c.kind);
+  } else {
+    for (const c of cargoList(g, target)) {
+      const collateral = Math.min(c.hp, Math.round((dmg / g.defs[target.kind].hp) * g.defs[c.kind].hp));
+      gain += collateral * perHp(g, c.kind) + (collateral >= c.hp ? killBonus(g, c.kind) : 0);
+    }
+  }
+  return gain;
+}
+
+/**
+ * 攻撃ユニット1体について、標的ごとに最良の攻撃選択肢を返す。
+ * 移動後の攻撃は射程1の武装のみ(エンジンの規則どおり)。
+ */
+function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): AttackOption[] {
+  const { g, side } = ctx;
+  const out: AttackOption[] = [];
+  const myTile = tileAt(g, u);
+  if (!myTile) return out;
+  const consider = (dest: Tile | null, cost: number, target: Unit, w: WeaponDef | null): void => {
+    if (!w || target.hp <= 0) return;
+    const dmg = calcDamage(g, u, target, w);
+    const opt: AttackOption = {
+      attacker: u, dest, cost, target, dmg,
+      gain: predictGain(g, target, dmg),
+      counterLoss: predictCounterLoss(g, u, dest, target, dmg),
+    };
+    const prev = out.find((o) => o.target === target);
+    if (!prev) { out.push(opt); return; }
+    const net = opt.gain - opt.counterLoss;
+    const prevNet = prev.gain - prev.counterLoss;
+    if (net > prevNet || (net === prevNet && (opt.dest === null && prev.dest !== null))) out[out.indexOf(prev)] = opt;
+  };
+  // 現在位置からの攻撃(全武装が使える)
+  for (const t of targets) {
+    if (t.hp <= 0) continue;
+    if (!canAttackTarget(g, u, t)) continue;
+    const w = u.moved ? pickWeaponAfterMove(g, u, t) : pickWeapon(g, u, t);
+    consider(null, 0, t, w);
+  }
+  // 移動後の攻撃(射程1の武装のみ)。移動先は標的に隣接する範囲に限る
+  if (!u.moved) {
+    const near = new Set<string>();
+    for (const t of targets) {
+      if (t.hp <= 0) continue;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const dz = -dx - dy;
+        if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > 1) continue;
+        near.add(key({ x: t.x + dx, y: t.y + dy, z: t.z + dz }));
+      }
+    }
+    if (near.size > 0) {
+      const reach = reachable(g, u);
+      for (const [k, cost] of reach) {
+        if (!near.has(k)) continue;
+        const dest = g.tiles.get(k);
+        if (!dest || equals(dest, u)) continue;
+        if (deps.blocksCapture(g, side, dest)) continue; // 占領用ヘックスは歩兵のために空ける
+        if (!deps.fuelSafeAfter(ctx, u, dest, cost)) continue;
+        for (const t of targets) {
+          if (t.hp <= 0) continue;
+          consider(dest, cost, t, pickWeaponAfterMove(g, u, t, distance(dest, t)));
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- 次ターンの報復(実ダメージ) ----------
+
+/** 敵ユニット e が、現在の盤面で victim に対して行える最良の攻撃のダメージと価値 */
+function enemyBestAttack(g: Game, e: Unit, victim: Unit): { dmg: number; value: number } {
+  let bestDmg = 0;
+  const test = (w: WeaponDef | null): void => {
+    if (!w) return;
+    const dmg = calcDamage(g, e, victim, w);
+    if (dmg > bestDmg) bestDmg = dmg;
+  };
+  test(pickWeapon(g, e, victim));
+  const reach = reachable(g, e);
+  for (const [k] of reach) {
+    const t = g.tiles.get(k);
+    if (!t || equals(t, e)) continue;
+    test(pickWeaponAfterMove(g, e, victim, distance(t, victim)));
+  }
+  if (bestDmg <= 0) return { dmg: 0, value: 0 };
+  const capped = Math.min(bestDmg, victim.hp);
+  return { dmg: bestDmg, value: capped * perHp(g, victim.kind) + (bestDmg >= victim.hp ? killBonus(g, victim.kind) : 0) };
+}
+
+/**
+ * 生き残った敵が次ターンに交戦参加ユニットへ与える損失の合計。
+ * 戦術エリアの外から到達できる敵も含める。各敵は最良の標的を1回だけ攻撃し、
+ * 同じユニットへの過剰な撃破は数えない(仮想HPで管理する)。
+ */
+function retaliationLoss(ctx: Ctx, participants: Unit[]): number {
+  const { g, foe } = ctx;
+  if (participants.length === 0) return 0;
+  const virtualHp = new Map<Unit, number>(participants.map((u) => [u, u.hp]));
+  const plays: Array<{ value: number; victim: Unit; dmg: number }> = [];
+  for (const e of liveUnits(g, foe)) {
+    if (e.carriedBy || g.defs[e.kind].weapons.length === 0) continue;
+    const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
+    let best: { value: number; victim: Unit; dmg: number } | null = null;
+    for (const v of participants) {
+      if ((virtualHp.get(v) ?? 0) <= 0) continue;
+      if (distance(e, v) > g.defs[e.kind].move + maxRange + 1) continue;
+      const r = enemyBestAttack(g, e, v);
+      if (r.dmg <= 0) continue;
+      const value = Math.min(r.dmg, virtualHp.get(v)!) * perHp(g, v.kind)
+        + (r.dmg >= (virtualHp.get(v) ?? 0) ? killBonus(g, v.kind) : 0);
+      if (!best || value > best.value) best = { value, victim: v, dmg: r.dmg };
+    }
+    if (best) plays.push(best);
+  }
+  plays.sort((a, b) => b.value - a.value);
+  let loss = 0;
+  for (const p of plays) {
+    const hp = virtualHp.get(p.victim) ?? 0;
+    if (hp <= 0) continue;
+    loss += Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
+    virtualHp.set(p.victim, Math.max(0, hp - p.dmg));
+  }
+  return loss;
+}
+
+// ---------- 交戦の評価と実行 ----------
+
+interface EngagementResult {
+  refAt: Cube;
+  participants: Unit[];
+  /** 追従対象になり得る、参加しなかった近傍ユニット */
+  bystanders: Unit[];
+}
+
+interface Buf { actions: AiAction[]; summary: string[] }
+
+/** 攻撃を実エンジンで適用し、実測の戦果・損失を返す */
+function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; loss: number } {
+  const { g } = ctx;
+  const u = opt.attacker;
+  const target = opt.target;
+  const friendliesBefore = new Map<Unit, number>(liveUnits(g, ctx.side).map((x) => [x, x.hp]));
+  const targetBefore = target.hp;
+  const cargoBefore = new Map<Unit, number>(cargoList(g, target).map((c) => [c, c.hp]));
+  if (opt.dest && !equals(opt.dest, u)) {
+    buf.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(opt.dest) });
+    moveUnit(g, u, opt.dest, opt.cost);
+  }
+  let gain = 0;
+  let loss = 0;
+  if (target.hp > 0 && canAttackTarget(g, u, target)) {
+    buf.actions.push({ type: 'attack', unit: idxOf(g, u), target: idxOf(g, target) });
+    attack(g, u, target);
+    gain += Math.max(0, targetBefore - Math.max(0, target.hp)) * perHp(g, target.kind);
+    if (targetBefore > 0 && target.hp <= 0) {
+      gain += killBonus(g, target.kind);
+      buf.summary.push(`敵の${g.defs[target.kind].name}を撃破`);
+    }
+    for (const [c, hp] of cargoBefore) {
+      gain += Math.max(0, hp - Math.max(0, c.hp)) * perHp(g, c.kind);
+      if (hp > 0 && c.hp <= 0) gain += killBonus(g, c.kind);
+    }
+  }
+  for (const [x, hp] of friendliesBefore) {
+    if (x.hp < hp) {
+      loss += (hp - Math.max(0, x.hp)) * perHp(g, x.kind);
+      if (x.hp <= 0) {
+        loss += killBonus(g, x.kind);
+        buf.summary.push(`味方の${g.defs[x.kind].name}が撃破された`);
+      }
+    }
+  }
+  return { gain, loss };
+}
+
+/**
+ * 基準ユニット周辺の交戦を評価する。見合えば適用したまま結果を返し、
+ * 見合わなければ盤面を巻き戻して null を返す。
+ */
+function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number): EngagementResult | null {
+  const { g, commander } = ctx;
+  const refAt: Cube = { x: ref.x, y: ref.y, z: ref.z };
+  const saved = saveState(g);
+  const targets = liveUnits(g, ctx.foe).filter((e) => !e.carriedBy && distance(e, refAt) <= AREA_R);
+  const pool = friendlyPool(ctx, deps)
+    .map((u) => ({ u, opts: attackOptions(ctx, deps, u, targets) }))
+    .filter((x) => x.opts.length > 0)
+    .sort((a, b) => distance(a.u, refAt) - distance(b.u, refAt))
+    .slice(0, MAX_ATTACKERS);
+  if (pool.length === 0 || targets.length === 0) { loadState(g, saved); return null; }
+
+  const buf: Buf = { actions: [], summary: [] };
+  const used = new Set<Unit>();
+  const participants: Unit[] = [];
+  let gain = 0;
+  let loss = 0;
+  for (let step = 0; step < MAX_ATTACKERS; step++) {
+    if (g.over) break;
+    const aliveTargets = targets.filter((t) => t.hp > 0);
+    if (aliveTargets.length === 0) break;
+    let best: AttackOption | null = null;
+    let bestNet = 0;
+    for (const { u } of pool) {
+      if (used.has(u) || u.hp <= 0 || u.acted) continue;
+      for (const opt of attackOptions(ctx, deps, u, aliveTargets)) {
+        const net = opt.gain - opt.counterLoss;
+        if (net > bestNet) { bestNet = net; best = opt; }
+      }
+    }
+    if (!best) break;
+    const r = applyOption(ctx, best, buf);
+    gain += r.gain;
+    loss += r.loss;
+    used.add(best.attacker);
+    participants.push(best.attacker);
+    if (Date.now() - t0 > TIME_BUDGET_MS) break;
+  }
+  if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
+  loss += retaliationLoss(ctx, participants);
+  const net = gain * commander.aggression - loss * commander.defense;
+  if (net <= 0) { loadState(g, saved); return null; }
+
+  ctx.actions.push(...buf.actions);
+  ctx.summary.push(...buf.summary);
+  const bystanders = friendlyPool(ctx, deps).filter((u) => !used.has(u));
+  return { refAt, participants, bystanders };
+}
+
+/** 突破口候補(基準ユニット)を優先度つきで列挙する */
+function findCandidates(ctx: Ctx, deps: TacticsDeps, engagedAt: Cube[]): Unit[] {
+  const { g, side, foe } = ctx;
+  const pool = friendlyPool(ctx, deps);
+  if (pool.length === 0) return [];
+  const myFacilityAts: Cube[] = [
+    ...g.towns.filter((t) => t.owner === side).map((t) => t.at),
+    ...g.airports.filter((a) => a.owner === side).map((a) => a.at),
+  ];
+  const occAts: Cube[] = [...ctx.occTargets.values()].map((o) => o.at);
+  const scored: Array<{ e: Unit; score: number }> = [];
+  for (const e of liveUnits(g, foe)) {
+    if (e.carriedBy) continue;
+    if (engagedAt.some((at) => distance(e, at) <= AREA_R)) continue;
+    // 今ターン誰かがエリア内へ攻撃できる見込みがなければ候補にしない
+    const reachableFoe = pool.some((f) => {
+      const fd = g.defs[f.kind];
+      const maxRange = Math.max(0, ...fd.weapons.map((w) => w.range));
+      return distance(f, e) <= fd.move + maxRange + AREA_R;
+    });
+    if (!reachableFoe) continue;
+    const def = g.defs[e.kind];
+    const tile = tileAt(g, e);
+    let score = def.cost / 50;
+    if (tile) score += TERRAINS[tile.terrain].defense * 15; // 山・森など防御側に有利な場所
+    if (townAt(g, e) || airportAt(g, e)) score += 45; // town・空港の上にいる敵
+    if (def.canCapture && myFacilityAts.some((at) => distance(e, at) <= 6)) score += 30; // 自軍拠点に迫る占領役
+    if (occAts.some((at) => distance(e, at) <= AREA_R + 1)) score += 25; // 占領目標の周辺を塞ぐ敵
+    scored.push({ e, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const picked: Unit[] = [];
+  for (const { e } of scored) {
+    if (picked.length >= MAX_CANDIDATES) break;
+    if (picked.some((p) => distance(p, e) <= AREA_R)) continue;
+    picked.push(e);
+  }
+  return picked;
+}
+
+// ---------- 孤立した敵への単独攻撃 ----------
+
+/** その敵が孤立しているか(標的以外に、次ターン dest 上の自軍へ攻撃できる敵がいない) */
+function isIsolatedTarget(ctx: Ctx, u: Unit, dest: Tile | null, target: Unit): boolean {
+  const { g, foe } = ctx;
+  const pos: Cube = dest ?? u;
+  const savedPos = { x: u.x, y: u.y, z: u.z };
+  u.x = pos.x; u.y = pos.y; u.z = pos.z;
+  let isolated = true;
+  for (const e of liveUnits(g, foe)) {
+    if (e === target || e.carriedBy || e.hp <= 0) continue;
+    if (g.defs[e.kind].weapons.length === 0) continue;
+    const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
+    if (distance(e, u) > g.defs[e.kind].move + maxRange + 1) continue;
+    if (enemyBestAttack(g, e, u).dmg > 0) { isolated = false; break; }
+  }
+  u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
+  return isolated;
+}
+
+/** 交戦圏外の戦闘ユニットによる、孤立した敵への攻撃。1対1の実数比較で判断する */
+function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
+  const { g, commander } = ctx;
+  const foes = liveUnits(g, ctx.foe).filter((e) => !e.carriedBy);
+  for (const u of friendlyPool(ctx, deps)) {
+    if (g.over) break;
+    if (u.acted || u.hp <= 0) continue;
+    let best: AttackOption | null = null;
+    let bestNet = 0;
+    for (const opt of attackOptions(ctx, deps, u, foes)) {
+      if (!isIsolatedTarget(ctx, u, opt.dest, opt.target)) continue;
+      let loss = opt.counterLoss;
+      if (opt.dmg < opt.target.hp) {
+        // 生き残った標的自身による次ターンの報復(標的は移動して攻撃できる)
+        const savedPos = { x: u.x, y: u.y, z: u.z };
+        const pos: Cube = opt.dest ?? u;
+        u.x = pos.x; u.y = pos.y; u.z = pos.z;
+        const savedHp = opt.target.hp;
+        opt.target.hp = savedHp - opt.dmg;
+        loss += enemyBestAttack(g, opt.target, u).value;
+        opt.target.hp = savedHp;
+        u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
+      }
+      const net = opt.gain * commander.aggression - loss * commander.defense;
+      if (net > bestNet) { bestNet = net; best = opt; }
+    }
+    if (best) {
+      const buf: Buf = { actions: [], summary: [] };
+      applyOption(ctx, best, buf);
+      ctx.actions.push(...buf.actions);
+      ctx.summary.push(...buf.summary);
+    }
+    if (Date.now() - t0 > TIME_BUDGET_MS) break;
+  }
+}
+
+// ---------- 本体 ----------
+
+/**
+ * 戦術フェーズ。交戦→追従→単独攻撃の順に処理し、参加したユニットは行動済みにして返す。
+ * 師団の行動(戦略フェーズ)より前に呼ぶこと。
+ */
+export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => boolean): void {
+  const { g } = ctx;
+  const t0 = Date.now();
+  const groundMoves = Object.values(g.defs).filter((d) => d.domain === 'ground').map((d) => d.move).sort((a, b) => a - b);
+  const medGround = groundMoves.length ? groundMoves[Math.floor(groundMoves.length / 2)] : 5;
+  const engagedAt: Cube[] = [];
+
+  for (let round = 0; round < MAX_ENGAGEMENTS; round++) {
+    if (g.over || shouldStop?.()) break;
+    if (Date.now() - t0 > TIME_BUDGET_MS) break;
+    const candidates = findCandidates(ctx, deps, engagedAt);
+    let accepted: EngagementResult | null = null;
+    for (const ref of candidates) {
+      if (shouldStop?.()) break;
+      accepted = evaluateEngagement(ctx, deps, ref, t0);
+      if (accepted) break;
+    }
+    if (!accepted) break;
+    engagedAt.push(accepted.refAt);
+    // 追従: エリアへ到達できるだけの近傍ユニットを前進させ、参加ユニット群を孤立させない。
+    // この移動に1体ごとの損失計算はしない(地形と致命傷回避は moveTowardPoint 側の物差しに従う)
+    for (const u of accepted.bystanders) {
+      if (g.over || u.acted || u.hp <= 0 || u.moved) continue;
+      if (distance(u, accepted.refAt) > medGround * 2) continue;
+      if (deps.moveTowardPoint(ctx, u, accepted.refAt, ctx.commander, true) && !u.acted) {
+        ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) });
+        confirmUnit(g, u);
+      }
+    }
+  }
+
+  if (!g.over && !shouldStop?.()) soloPhase(ctx, deps, t0);
+}

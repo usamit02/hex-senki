@@ -1,7 +1,7 @@
 import { distance, equals, key, neighbors } from '../../hex';
 import {
   attack, boardUnit, canAttackTarget, canBoard, canProduce, cargoList, confirmUnit,
-  disembarkUnit, hasLongRangeWeapon, moveCostOf, moveUnit, pickWeapon, pickWeaponAfterMove, calcDamage,
+  disembarkUnit, hasLongRangeWeapon, moveCostOf, moveUnit,
   produce, reachable,
 } from '../../rules';
 import {
@@ -35,11 +35,15 @@ import type { Airport, Cube, Game, Side, Tile, Town, Unit } from '../../types';
  * 占領目標のスコアは経済価値×敵到達優位の補正(敵が1ターン先着するごとに半減)。
  * 補給車は担当師団(構成員または最寄り占領師団への割り当て)がある師団には要求せず、
  * 総数は司令官の性格によらず自軍ユニット数の10%を上限とする。
+ * 戦術判断は tactics.ts の連携交戦に移した: 突破口周辺に絞った多対多の実ダメージ比較で
+ * 攻撃を決め、孤立した敵への単独攻撃も1対1の実数比較で行う(脅威ペナルティ0.22は廃止)。
  * 逐次実行(stream)は v29 と同じ。
  */
 
 import type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 export type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
+import { planTactics } from './tactics';
+import type { TacticsDeps } from './tactics';
 
 
 export const PERSONALITIES: Record<string, Personality> = {
@@ -394,7 +398,7 @@ function counterKindFor(g: Game, enemyCategory: string): string | null {
   for (const [kind, def] of Object.entries(g.defs)) {
     if (!isCombatKind(g, kind)) continue;
     for (const w of def.weapons) {
-      const score = w.power * (w.vs?.[enemyCategory] ?? 1);
+      const score = w.power * (w.vs?.[enemyCategory] ?? 0);
       if (score > bestScore) { bestScore = score; best = kind; }
     }
   }
@@ -619,7 +623,7 @@ function threatAt(g: Game, side: Side, at: Cube, kind: string): number {
     const maxRange = Math.max(...ed.weapons.map((w) => w.range));
     if (distance(e, at) > ed.move + maxRange) continue;
     let best = 0;
-    for (const w of ed.weapons) best = Math.max(best, w.power * (w.vs?.[myDef.category] ?? 1));
+    for (const w of ed.weapons) best = Math.max(best, w.power * (w.vs?.[myDef.category] ?? 0));
     const v = Math.max(0, Math.round(best) - (myDef.defense + terrainDef));
     if (v > 0) parts.push(v);
   }
@@ -679,7 +683,7 @@ function nearestResupplyDist(g: Game, side: Side, u: Unit, from: Cube): number {
 }
 
 // ---------- 戦術層 ----------
-interface Ctx {
+export interface Ctx {
   g: Game;
   side: Side;
   foe: Side;
@@ -753,24 +757,6 @@ function fuelSafeAfter(ctx: Ctx, u: Unit, dest: Tile, cost: number): boolean {
   return !Number.isFinite(back) || after >= back;
 }
 
-/** 反撃ダメージの近似(相手が dest にいる自軍ユニットを撃つ場合) */
-function approxCounter(g: Game, foeUnit: Unit, myUnit: Unit, myTile: Tile): number {
-  if (!g.settings.counter) return 0;
-  const d = distance(foeUnit, myTile);
-  const myDef = g.defs[myUnit.kind];
-  const terrainDef = myDef.domain === 'ground' ? TERRAINS[myTile.terrain].defense : 0;
-  let best = 0;
-  for (const w of g.defs[foeUnit.kind].weapons) {
-    if (d < w.minRange || d > w.range) continue;
-    let base = w.power * (w.vs?.[myDef.category] ?? 1);
-    if (g.settings.theme === 'modern' || g.settings.theme === 'sengoku') {
-      base *= foeUnit.hp / g.defs[foeUnit.kind].hp;
-    }
-    best = Math.max(best, Math.max(1, Math.round(base) - (myDef.defense + terrainDef) - 2));
-  }
-  return best;
-}
-
 /** 修理対象とするHP割合のライン。師団で不足している種は粘り、余裕のある種は早めに下がる。性格でも上下する */
 function repairThreshold(ctx: Ctx, u: Unit, div: Division | null): number {
   let t = 0.45 * ctx.commander.repair * (div?.personality.repair ?? 1);
@@ -809,6 +795,8 @@ function pickBest(ctx: Ctx, cands: Scored[], personality: Personality): Scored |
 function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
   const { g, side, foe } = ctx;
   if (u.hp <= 0 || u.acted || u.carriedBy) return;
+  // 戦術フェーズで追従移動したユニットは、このターンの行動はそれで終える(二重移動の防止)
+  if (u.moved) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); return; }
   const def = g.defs[u.kind];
   const personality = div?.personality ?? ctx.commander;
   const objective = div?.objective ?? null;
@@ -866,63 +854,14 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
     ...g.airports.filter((a) => a.owner === side).map((a) => a.at),
   ];
 
-  // 攻撃候補(現在位置から/移動後から)。武装の選択は「移動後の位置から相手までの距離」で行う。
-  // (現在位置の距離で選ぶと、移動して初めて射程に入る相手を永遠に攻撃できなくなる)
-  // 移動後の攻撃は射程1の武装のみ使える
-  const evalAttack = (dest: Tile, cost: number, target: Unit): number => {
-    const afterMove = !equals(dest, u);
-    const w = afterMove
-      ? pickWeaponAfterMove(g, u, target, distance(dest, target))
-      : pickWeapon(g, u, target, distance(dest, target));
-    if (!w) return -Infinity;
-    // 移動後の攻撃可否とダメージは位置で変わらない(ダメージは防御側の地形のみ依存)ため、現在位置基準で計算する
-    const dmg = calcDamage(g, u, target, w);
-    const tDef = g.defs[target.kind];
-    let score = dmg * (tDef.cost / tDef.hp) * personality.aggression;
-    if (target.hp - dmg <= 0) score += tDef.cost * 0.6 * personality.aggression; // 撃破ボーナス
-    if (target.hp - dmg > 0) {
-      const counter = approxCounter(g, target, u, dest);
-      score -= counter * (def.cost / def.hp) * 0.7 * personality.defense;
-    }
-    score -= threatAt(g, side, dest, u.kind) * (def.cost / def.hp) * 0.22 * personality.defense / personality.risk;
-    // 味方拠点に迫る敵歩兵(占領役)は陣取りにおける最大の脅威。師団目標に優先して攻撃する
-    if (tDef.canCapture && myFacilityAts.some((at) => distance(target, at) <= 6)) score += 30;
-    // 護衛目標の town 周辺にいる敵は、歩兵の進路を塞ぐ脅威として優先して攻撃する
-    if (escortObj && distance(target, escortObj.at) <= escortR) score += 25;
-    if (!fuelSafeAfter(ctx, u, dest, cost)) return -Infinity;
-    return score;
-  };
-  for (const f of foes) {
-    if (canAttackTarget(g, u, f)) {
-      const s = evalAttack(myTile, 0, f);
-      if (s > -Infinity) cands.push({ score: s + 0.01, dest: null, cost: 0, target: f });
-    }
-  }
-  for (const [k, cost] of reach) {
-    const t = g.tiles.get(k);
-    if (!t || equals(t, u)) continue;
-    if (blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
-    for (const f of foes) {
-      // 移動後に使える武装(射程1)で、移動後の位置から射程に入るか
-      if (!pickWeaponAfterMove(g, u, f, distance(t, f))) continue;
-      const s = evalAttack(t, cost, f);
-      if (s > -Infinity) cands.push({ score: s, dest: t, cost, target: f });
-    }
-  }
+  // 攻撃判断は戦術フェーズ(tactics.ts)が担当する: 突破口周辺での連携交戦と、
+  // 孤立した敵への単独攻撃を、実ダメージの合計比較で決める(脅威ペナルティは使わない)。
+  // ここでは移動(前進・追撃・修理後退・待機)だけを決める。
 
-  const canKill = cands.some((c) => {
-    if (!c.target) return false;
-    const from = c.dest ?? myTile;
-    const afterMove = !equals(from, u);
-    const w = afterMove
-      ? pickWeaponAfterMove(g, u, c.target, distance(from, c.target))
-      : pickWeapon(g, u, c.target, distance(from, c.target));
-    return w !== null && c.target.hp - calcDamage(g, u, c.target, w) <= 0;
-  });
-
-  // 修理後退: HPラインを割り、撃破できる相手もいなければ補給地点へ下がる
+  // 修理後退: HPラインを割ったら補給地点へ下がる
+  // (割に合う攻撃は戦術フェーズが既に実行しているため、ここで例外は設けない)
   const hpFrac = u.hp / def.hp;
-  if (!canKill && hpFrac < repairThreshold(ctx, u, div) && !isResupplyHex(g, side, u, myTile)) {
+  if (hpFrac < repairThreshold(ctx, u, div) && !isResupplyHex(g, side, u, myTile)) {
     if (moveTowardResupply(ctx, u)) {
       if (!u.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); }
       return;
@@ -959,13 +898,15 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
       if (!t || equals(t, u)) continue;
       if (!fuelSafeAfter(ctx, u, t, cost)) continue;
       if (blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
+      // 致命傷回避: 次ターン確実に全滅するマスへは前進しない(防衛目標のヘックス自体は除く)。
+      // 攻撃位置として割に合うかどうかは、戦術フェーズが実ダメージの合計で判断する
+      if (threatAt(g, side, t, u.kind) >= u.hp && !(objective.kind === 'defend' && equals(t, objective.at))) continue;
       const c = costs.get(k);
       if (c === undefined) continue;
       let score = (curCost - c) * 2;
       // 護衛師団は歩兵を待たず、目標 town の周辺に先行して陣取る(town 自体は歩兵のために空ける)
       if (escortObj) score += Math.max(0, escortR - distance(t, escortObj.at)) * 0.8;
       if (def.domain === 'ground') score += TERRAINS[t.terrain].defense * personality.defense;
-      score -= threatAt(g, side, t, u.kind) * (def.cost / def.hp) * 0.22 * personality.defense / personality.risk;
       if (g.settings.supply && def.domain !== 'air' && u.fuel - cost <= 0 && !isResupplyHex(g, side, u, t)) score -= 5;
       // 防衛目標では、目標ヘックスそのものに居座ることを優先する(拠点を明け渡さない)
       if (objective.kind === 'defend' && equals(t, objective.at)) score += 3;
@@ -973,9 +914,9 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
     }
     if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
   }
-  // 追撃候補: 今ターン攻撃できる敵がいない場合、近くの敵(突出した敵など)へ接近する動きも評価する。
+  // 追撃候補: 近くの敵(突出した敵など)へ接近する動きも評価する。
   // これが無いと、ユニットは師団目標へしか動けず、目の前の敵を素通りしたり後退して見える
-  if (!cands.some((c) => c.target)) {
+  {
     // 追撃相手は、拠点に迫る敵歩兵(占領役)を最優先し、次に最も近い敵を選ぶ
     let foeNear: Unit | null = null;
     let foeDist = Infinity;
@@ -1001,10 +942,10 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
         if (!t || equals(t, u)) continue;
         if (!fuelSafeAfter(ctx, u, t, cost)) continue;
         if (blocksCapture(g, side, t)) continue;
+        if (threatAt(g, side, t, u.kind) >= u.hp) continue; // 致命傷回避(前進と同じ物差し)
         const c = costs.get(k);
         if (c === undefined) continue;
         let score = (curCost - c) * 2 + 1.5;
-        score -= threatAt(g, side, t, u.kind) * (def.cost / def.hp) * 0.22 * personality.defense / personality.risk;
         if (score > bestScore) { bestScore = score; best = t; }
       }
       if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
@@ -1014,7 +955,6 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
   {
     let score = 0;
     if (def.domain === 'ground') score += TERRAINS[myTile.terrain].defense * personality.defense;
-    score -= threatAt(g, side, myTile, u.kind) * (def.cost / def.hp) * 0.4 * personality.defense / personality.risk;
     cands.push({ score, dest: null, cost: 0, target: null });
   }
 
@@ -1462,7 +1402,7 @@ function airSubstituteFor(ctx: Ctx, kind: string): string | null {
   let bestOwn = -Infinity;
   for (const c of new Set(Object.values(g.defs).map((d) => d.category))) {
     let s = 0;
-    for (const w of def.weapons) s = Math.max(s, w.power * (w.vs?.[c] ?? 1));
+    for (const w of def.weapons) s = Math.max(s, w.power * (w.vs?.[c] ?? 0));
     if (s > bestOwn) { bestOwn = s; bestCat = c; }
   }
   if (!bestCat) return null;
@@ -1471,7 +1411,7 @@ function airSubstituteFor(ctx: Ctx, kind: string): string | null {
   for (const [k2, d2] of Object.entries(g.defs)) {
     if (k2 === kind || d2.domain !== 'air' || d2.airportOnly || !isCombatKind(g, k2)) continue;
     for (const w of d2.weapons) {
-      const s = w.power * (w.vs?.[bestCat] ?? 1);
+      const s = w.power * (w.vs?.[bestCat] ?? 0);
       if (s > bestScore) { bestScore = s; sub = k2; }
     }
   }
@@ -1622,6 +1562,9 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
 // ---------- プランの試行と実行 ----------
 type OrderMode = 'priority' | 'division' | 'division-rev';
 
+/** 戦術層(tactics.ts)へ渡すプランナー内部ヘルパー */
+const TACTICS_DEPS: TacticsDeps = { isCombatKind, isOutOfAmmoCombat, fuelSafeAfter, blocksCapture, moveTowardPoint };
+
 function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personality, mode: OrderMode): { actions: AiAction[]; summary: string[] } {
   const scopeUnits = opts.scopeIndices
     ? new Set(opts.scopeIndices.map((i) => g.units[i]).filter((u): u is Unit => !!u && u.hp > 0))
@@ -1694,6 +1637,13 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
     actOutOfAmmo(ctx, u);
     flush();
   }
+
+  // 戦術フェーズ: 師団の行動より前に、戦闘ユニットだけを師団横断で連携交戦させる。
+  // 攻撃の判断はここで尽きるため、後段の actCombatUnit は移動だけを決める
+  planTactics(ctx, TACTICS_DEPS, opts.stream
+    ? () => !!(opts.shouldStop?.() || (opts.deadlineMs !== undefined && Date.now() > opts.deadlineMs))
+    : undefined);
+  flush();
 
   for (const item of items) {
     if (g.over) break;
