@@ -88,13 +88,19 @@ export function unlockAudio(): void {
   void audioEl.play().catch(() => undefined);
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, ms: number, outer?: AbortSignal): Promise<Response> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
+  const onAbort = (): void => ctrl.abort();
+  if (outer) {
+    if (outer.aborted) ctrl.abort();
+    else outer.addEventListener('abort', onAbort, { once: true });
+  }
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -166,15 +172,20 @@ export async function checkVoicevox(speaker: number = FALLBACK_SPEAKER, allySpea
  * 行を一斉に合成しにいくと接続が集中して、エンジン側が捌ききれず
  * 「接続できません」エラーが多発したため
  */
-async function synthesize(text: string, speaker: number): Promise<Blob> {
+async function synthesize(text: string, speaker: number, signal?: AbortSignal): Promise<Blob> {
+  // デバッグ用: VS Code のデバッグコンソールで VOICEVOX との通信をリアルタイムに確認できるよう、
+  // 送信時と受信時にセリフ内容を出す
+  console.log(`[VOICEVOX] 送信: speaker=${speaker} 「${text}」`);
   let q: Response;
   try {
     q = await fetchWithTimeout(
       `${BASE}/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
       { method: 'POST' },
       30000, // 初回の話者モデル読み込みや、同時合成でエンジンが混んでいる場合は5秒では足りない
+      signal,
     );
   } catch {
+    if (signal?.aborted) throw new Error('合成を中止しました');
     // 一時的な接続失敗は1回だけ再試行する
     await new Promise((r) => setTimeout(r, 600));
     try {
@@ -182,6 +193,7 @@ async function synthesize(text: string, speaker: number): Promise<Blob> {
         `${BASE}/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
         { method: 'POST' },
         30000,
+        signal,
       );
     } catch {
       throw new Error('VOICEVOXに接続できません。VOICEVOXを起動していない場合、音声は出ません(字幕ログは動作します)。');
@@ -195,12 +207,15 @@ async function synthesize(text: string, speaker: number): Promise<Blob> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(query),
-    }, 60000); // 初回の話者モデル読み込みなどで時間がかかることがあるため長めに取る
+    }, 60000, signal); // 初回の話者モデル読み込みなどで時間がかかることがあるため長めに取る
   } catch {
+    if (signal?.aborted) throw new Error('合成を中止しました');
     throw new Error('VOICEVOXでの音声合成に失敗しました。音声は出ません(字幕ログは動作します)。');
   }
   if (!res.ok) throw new Error(`VOICEVOXがエラーを返しました(HTTP ${res.status})。音声は出ません(字幕ログは動作します)。`);
-  return res.blob();
+  const blob = await res.blob();
+  console.log(`[VOICEVOX] 受信: 「${text}」 ${blob.size} bytes`);
+  return blob;
 }
 
 /**
@@ -234,10 +249,20 @@ interface SpeechItem {
   group?: number;
   /** 大戦果の割り込みで合成待ちを譲った行。捨てずに待ち行列へ戻す */
   preempted?: boolean;
+  /** 実行中の合成の中止用。行が破棄されたら合成も止めて、枠とエンジンのCPUを空ける */
+  synthAbort?: AbortController;
+}
+
+/** 行を破棄し、合成中ならそれも中止する(死んだ行の合成が枠とCPUを占有し続けるのを防ぐ) */
+function dropItem(item: SpeechItem): void {
+  item.dropped = true;
+  item.synthAbort?.abort();
 }
 let nextSeq = 0;
 
-/** 同時に走らせる合成の上限(接続集中による失敗を防ぐ) */
+/** 同時に走らせる合成の上限(接続集中による失敗を防ぐ)。
+ * 遅いエンジンで本当に無駄になるのは「破棄済みの行の合成が枠を占有し続ける」
+ * ことなので、そちらは dropItem の合成中止で断つ */
 const MAX_SYNTH_IN_FLIGHT = 2;
 let synthInFlight = 0;
 /** 再生中の行(待ち行列クリアの対象から外すため) */
@@ -277,12 +302,15 @@ function ensureSynthesis(): void {
     if (synthInFlight >= MAX_SYNTH_IN_FLIGHT) break;
     if (item.blob) continue;
     synthInFlight++;
-    const p = synthesize(item.text, item.speaker);
+    item.synthAbort = new AbortController();
+    const p = synthesize(item.text, item.speaker, item.synthAbort.signal);
     p.catch(() => undefined); // 実際のエラー処理は pump 側で行う(未処理拒否の警告回避)
     item.blob = p.then(
       (b) => { synthInFlight--; item.blobReady = true; markProgress(); ensureSynthesis(); return b; },
       (e: unknown) => { synthInFlight--; markProgress(); ensureSynthesis(); throw e; },
     );
+    // 破棄されて pump に渡らなかった行の拒否が「未処理の拒否」として報告されないようにする
+    item.blob.catch(() => undefined);
   }
 }
 
@@ -386,8 +414,11 @@ async function pump(): Promise<void> {
       try {
         blob = await awaitBlob(item);
       } catch (e) {
-        // 1行の合成失敗で全体を止めない。その行だけ飛ばして次へ進む
-        reportError(e instanceof Error ? e.message : 'VOICEVOXの音声合成に失敗しました。音声は出ません(字幕ログは動作します)。');
+        // 1行の合成失敗で全体を止めない。その行だけ飛ばして次へ進む。
+        // ただし、破棄に伴ってこちらから合成を中止した場合は失敗ではないので知らせない
+        if (!item.dropped) {
+          reportError(e instanceof Error ? e.message : 'VOICEVOXの音声合成に失敗しました。音声は出ません(字幕ログは動作します)。');
+        }
         item.dropped = true;
         const ix = queue.indexOf(item);
         if (ix >= 0) queue.splice(ix, 1);
@@ -476,7 +507,7 @@ export function speak(text: string, speaker: number = FALLBACK_SPEAKER, channel:
       if (!worst || q.prio > worst.prio || (q.prio === worst.prio && q.seq < worst.seq)) worst = q;
     }
     if (!worst) break;
-    worst.dropped = true;
+    dropItem(worst);
     queue.splice(queue.indexOf(worst), 1);
   }
   void pump();
@@ -534,7 +565,7 @@ export function dropStaleQueue(minStamp: number): void {
   for (let i = queue.length - 1; i >= 0; i--) {
     const q = queue[i];
     if (q.stamp < minStamp && q !== playingItem) {
-      q.dropped = true;
+      dropItem(q);
       queue.splice(i, 1);
     }
   }
@@ -546,7 +577,7 @@ export function dropQueuedPrio(prio: SpeechPriority): void {
   for (let i = queue.length - 1; i >= 0; i--) {
     const q = queue[i];
     if (q.prio === n && q !== playingItem && q !== awaitingItem) {
-      q.dropped = true;
+      dropItem(q);
       queue.splice(i, 1);
     }
   }
@@ -576,7 +607,7 @@ function startWatchdog(): void {
       if (!worst || q.prio > worst.prio || (q.prio === worst.prio && q.seq < worst.seq)) worst = q;
     }
     if (!worst) return;
-    worst.dropped = true;
+    dropItem(worst);
     queue.splice(queue.indexOf(worst), 1);
     markProgress();
     ensureSynthesis();
@@ -586,7 +617,7 @@ function startWatchdog(): void {
 
 /** キューと再生を止める */
 export function stopSpeaking(): void {
-  for (const q of queue) q.dropped = true;
+  for (const q of queue) dropItem(q);
   queue = [];
   if (audioEl) {
     audioEl.pause();

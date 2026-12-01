@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { getUnitViews, loadedModelKeys, setModelsActive, type UnitView } from './render';
+import { getAttackTargets, getUnitViews, loadedModelKeys, setModelsActive, type UnitView } from './render';
 import type { Game, Side, Unit, UnitDefs } from '../game/types';
 
 /**
@@ -51,7 +51,7 @@ export class UnitModelLayer {
         const url = `${base}models/${model}_${color}.glb`;
         jobs.push(
           this.loader.loadAsync(url).then((gltf) => {
-            this.templates.set(`${model}:${side}`, normalize(gltf.scene));
+            this.templates.set(`${model}:${side}`, normalizeModel(gltf.scene));
             loadedModelKeys.add(`${model}:${side}`);
           }).catch(() => {
             // そのモデルは2D表示のまま
@@ -107,6 +107,8 @@ export class UnitModelLayer {
     const r = this.renderer!;
     const views = getUnitViews(g);
     const seen = new Set<Unit>();
+    // 攻撃対象のユニットは、自軍の回転と逆向き(時計回り)に同じ速さで回して目立たせる
+    const targets = new Set(getAttackTargets(g));
     r.clear();
     r.setScissorTest(true);
     for (const v of views) {
@@ -114,9 +116,9 @@ export class UnitModelLayer {
       seen.add(v.unit);
       const inst = this.instanceFor(g, v);
       if (!inst) continue;
-      // 未行動はゆっくり回転、行動済みは斜め前を向いて静止する。
-      // 首都が左側にある陣営は右斜め前、右側にある陣営は左斜め前を向く
-      if (v.unit.acted) {
+      if (targets.has(v.unit)) {
+        inst.model.rotation.y -= ROTATE_SPEED * dt;
+      } else if (v.unit.acted) {
         const capP = g.towns.find((t) => t.capital === 'p');
         const capE = g.towns.find((t) => t.capital === 'e');
         const leftSide = capP && capE ? (capP.col <= capE.col ? 'p' : 'e') : 'p';
@@ -198,7 +200,7 @@ export class UnitModelLayer {
 }
 
 /** モデルを「長辺が約1.7・地面がy=0・中心が原点」に正規化する */
-function normalize(src: THREE.Object3D): THREE.Group {
+export function normalizeModel(src: THREE.Object3D): THREE.Group {
   const group = new THREE.Group();
   const obj = src;
   const box = new THREE.Box3().setFromObject(obj);

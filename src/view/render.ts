@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { fromPixel, key, toPixel } from '../game/hex';
 import { inRange } from '../game/rules';
-import { townAt, unitAt } from '../game/state';
+import { producibleHexKeys, townAt, unitAt } from '../game/state';
 import { getTheme } from '../game/themes';
 import type { Cube, Game, Tile, Unit } from '../game/types';
 
@@ -40,6 +40,13 @@ export function getModelsActive(): boolean {
 }
 
 /** 現在のカメラで全ユニットの画面位置を返す(3Dモデル層が毎フレーム使う) */
+/** 現在の攻撃対象(選択中ユニットが攻撃できる敵)。赤枠・ガンサイト・対象の回転で共通に使う */
+export function getAttackTargets(g: Game): Unit[] {
+  const sel = g.selected;
+  if (!sel || sel.acted) return [];
+  return g.units.filter((d) => d.hp > 0 && d.side === 'e' && inRange(g, sel, d));
+}
+
 export function getUnitViews(g: Game): UnitView[] {
   return boardBridge.scene?.unitViews(g) ?? [];
 }
@@ -60,6 +67,8 @@ export interface Renderer {
   centerOnWorld(x: number, y: number): void;
   /** カメラのスクロール・ズームが変わったときに呼ばれるコールバック(全体図の枠の追随用) */
   setCameraMoveHandler(cb: () => void): void;
+  /** 生産可能ヘックスの点滅ハイライトの ON/OFF(右ペインの開閉に連動) */
+  setProducePulse(on: boolean): void;
   /** 指定ヘックスを画面中央に表示する(拡大縮小は変えない) */
   centerOnTile(at: Cube): void;
   /** 指定ヘックスが現在の表示範囲内にあるか */
@@ -69,8 +78,6 @@ export interface Renderer {
   worldSize(): { x: number; y: number; w: number; h: number };
 }
 
-const ROAD_NATIONAL = 0xd94f30;
-const ROAD_OTHER = 0xe0aa3e;
 const RIVER_COLOR = 0x5b8fd6;
 const NEUTRAL = 0x8a8a8a;
 
@@ -116,7 +123,9 @@ export const boardBridge: {
   cb: BoardCallbacks | null;
   scene: BoardScene | null;
   onCameraMove: (() => void) | null;
-} = { game: null, cb: null, scene: null, onCameraMove: null };
+  /** 生産可能ヘックスの点滅ハイライトを表示するか(右ペイン連動) */
+  producePulse: boolean;
+} = { game: null, cb: null, scene: null, onCameraMove: null, producePulse: false };
 
 class BoardScene extends Phaser.Scene {
   private gameRef: Game | null = null;
@@ -133,6 +142,12 @@ class BoardScene extends Phaser.Scene {
   private gTerrain!: Phaser.GameObjects.Graphics;
   private gLines!: Phaser.GameObjects.Graphics;
   private gHighlight!: Phaser.GameObjects.Graphics;
+  /** 生産可能ヘックスの点滅ハイライト用(毎フレーム描き直す) */
+  private gPulse!: Phaser.GameObjects.Graphics;
+  /** 生産可能ヘックスのキー集合(refresh で更新) */
+  private produceHexes = new Set<string>();
+  /** 攻撃対象のガンサイト(DOM層。3Dモデルより手前に出す) */
+  private sightEls = new Map<Unit, HTMLDivElement>();
   private gTowns!: Phaser.GameObjects.Graphics;
   private townLabels: Phaser.GameObjects.Text[] = [];
   private unitLayer!: Phaser.GameObjects.Container;
@@ -438,6 +453,7 @@ class BoardScene extends Phaser.Scene {
     this.glyphLayer = this.add.container(0, 0).setDepth(2);
     this.gTowns = this.add.graphics().setDepth(3);
     this.gHighlight = this.add.graphics().setDepth(4);
+    this.gPulse = this.add.graphics().setDepth(4);
     this.unitLayer = this.add.container(0, 0).setDepth(5);
 
     const cam = this.cameras.main;
@@ -556,6 +572,8 @@ class BoardScene extends Phaser.Scene {
     const cam = this.cameras.main;
     this.updateHpLabels();
     this.updateCaptureFlags();
+    this.updateSights();
+    this.drawPulse();
     const speed = 14 / cam.zoom;
     if (this.cursors && this.wasd) {
       if (this.cursors.left.isDown || this.wasd.A.isDown) cam.scrollX -= speed;
@@ -586,6 +604,67 @@ class BoardScene extends Phaser.Scene {
     this.drawTowns(g);
     this.drawHighlight(g);
     this.drawUnits(g);
+    this.produceHexes = producibleHexKeys(g, 'p');
+  }
+
+  /** 攻撃対象の敵ユニット上に、透過の赤いガンサイトを出す(点滅は CSS アニメーション) */
+  private updateSights(): void {
+    const g = this.gameRef;
+    if (!g || !this.hpLayer) return;
+    const targets = getAttackTargets(g);
+    const alive = new Set<Unit>(targets);
+    const cam = this.cameras.main;
+    const wv = cam.worldView;
+    for (const u of targets) {
+      let el = this.sightEls.get(u);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'gunsight';
+        el.innerHTML = `<svg viewBox="-50 -50 100 100" width="100%" height="100%" aria-hidden="true">
+          <circle cx="0" cy="0" r="33" fill="none" stroke="#ff2d2d" stroke-width="4.5"/>
+          <g stroke="#ff2d2d" stroke-width="5">
+            <line x1="0" y1="-47" x2="0" y2="-38"/><line x1="0" y1="38" x2="0" y2="47"/>
+            <line x1="-47" y1="0" x2="-38" y2="0"/><line x1="38" y1="0" x2="47" y2="0"/>
+          </g>
+          <circle cx="0" cy="0" r="3.6" fill="#ff2d2d"/>
+        </svg>`;
+        this.hpLayer.appendChild(el);
+        this.sightEls.set(u, el);
+      }
+      const p = toPixel(u, HEX_SIZE);
+      const sx = (p.x - wv.x) * cam.zoom;
+      const sy = (p.y - wv.y) * cam.zoom;
+      const w = HEX_SIZE * 2.3 * cam.zoom;
+      el.style.width = `${w.toFixed(1)}px`;
+      el.style.height = `${w.toFixed(1)}px`;
+      el.style.transform = `translate(${(sx - w / 2).toFixed(1)}px, ${(sy - w / 2).toFixed(1)}px)`;
+    }
+    for (const [u, el] of this.sightEls) {
+      if (!alive.has(u)) {
+        el.remove();
+        this.sightEls.delete(u);
+      }
+    }
+  }
+
+  /** 生産可能ヘックスの点滅ハイライト(右ペインを開いている間だけ、ゆっくり明滅) */
+  private drawPulse(): void {
+    const gp = this.gPulse;
+    if (!gp) return;
+    gp.clear();
+    const g = this.gameRef;
+    if (!g || !boardBridge.producePulse || this.produceHexes.size === 0) return;
+    const s = 0.5 - 0.5 * Math.cos((performance.now() / 2400) * Math.PI * 2);
+    gp.fillStyle(0xffd94d, 0.05 + 0.17 * s);
+    gp.lineStyle(2, 0xffd94d, 0.30 + 0.55 * s);
+    for (const k of this.produceHexes) {
+      const tile = g.tiles.get(k);
+      if (!tile) continue;
+      const { x, y } = toPixel(tile, HEX_SIZE);
+      const pts = hexCorners(x, y, HEX_SIZE, 0.93);
+      gp.fillPoints(pts, true);
+      gp.strokePoints(pts, true);
+    }
   }
 
   private buildStatic(g: Game): void {
@@ -653,6 +732,95 @@ class BoardScene extends Phaser.Scene {
         }
       }
     };
+    // --- 道路: 灰色の路面(濃い路肩+路面)に中央の白破線、角は二次ベジェで滑らかに ---
+    type Pt = { x: number; y: number };
+    const midPt = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    /** 折れ線の角を丸めた点列にする(各頂点を制御点に、隣との中点同士をベジェで結ぶ) */
+    const smoothLine = (pts: Pt[]): Pt[] => {
+      if (pts.length <= 2) return pts;
+      const out: Pt[] = [pts[0]];
+      let from = pts[0];
+      for (let j = 1; j < pts.length - 1; j++) {
+        const c = pts[j];
+        const to = midPt(pts[j], pts[j + 1]);
+        for (let s = 1; s <= 6; s++) {
+          const t = s / 6;
+          const ax = from.x + (c.x - from.x) * t;
+          const ay = from.y + (c.y - from.y) * t;
+          const bx = c.x + (to.x - c.x) * t;
+          const by = c.y + (to.y - c.y) * t;
+          out.push({ x: ax + (bx - ax) * t, y: ay + (by - ay) * t });
+        }
+        from = to;
+      }
+      out.push(pts[pts.length - 1]);
+      return out;
+    };
+    const strokePts = (pts: Pt[]): void => {
+      if (pts.length < 2) return;
+      gl.beginPath();
+      gl.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) gl.lineTo(pts[i].x, pts[i].y);
+      gl.strokePath();
+    };
+    /** 中央線の白破線: 点列を距離で歩き、dash 区間だけ描く */
+    const strokeDashes = (pts: Pt[], dash: number, gap: number): void => {
+      let on = true;
+      let remain = dash;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (len <= 0) continue;
+        let t = 0;
+        while (t < len) {
+          const step = Math.min(remain, len - t);
+          if (on && step > 0.5) {
+            gl.beginPath();
+            gl.moveTo(a.x + ((b.x - a.x) * t) / len, a.y + ((b.y - a.y) * t) / len);
+            gl.lineTo(a.x + ((b.x - a.x) * (t + step)) / len, a.y + ((b.y - a.y) * (t + step)) / len);
+            gl.strokePath();
+          }
+          t += step;
+          remain -= step;
+          if (remain <= 0) {
+            on = !on;
+            remain = on ? dash : gap;
+          }
+        }
+      }
+    };
+    /** 道路1本を描く。都市ヘックス内は描かず(隣接は辺の中点まで)、そこで区切る */
+    const drawRoad = (tiles: Cube[], national: boolean): void => {
+      const centers = tiles.map((t) => toPixel(t, size));
+      const runs: Pt[][] = [];
+      let run: Pt[] = [];
+      const pushPt = (p: Pt): void => {
+        const last = run[run.length - 1];
+        if (!last || Math.abs(last.x - p.x) > 0.01 || Math.abs(last.y - p.y) > 0.01) run.push(p);
+      };
+      for (let i = 0; i < tiles.length; i++) {
+        const tile = tileByKey(tiles[i]);
+        if (!tile || townHexIds.has(tile.id)) {
+          if (run.length >= 2) runs.push(run);
+          run = [];
+          continue;
+        }
+        pushPt(i > 0 ? midPt(centers[i - 1], centers[i]) : centers[i]);
+        pushPt(centers[i]);
+        pushPt(i < tiles.length - 1 ? midPt(centers[i], centers[i + 1]) : centers[i]);
+      }
+      if (run.length >= 2) runs.push(run);
+      for (const pts of runs) {
+        const curve = smoothLine(pts);
+        gl.lineStyle(size * (national ? 0.42 : 0.36), 0x494f57, 0.95);
+        strokePts(curve);
+        gl.lineStyle(size * (national ? 0.34 : 0.28), 0x828a91, 1);
+        strokePts(curve);
+        gl.lineStyle(size * 0.05, 0xffffff, 0.92);
+        strokeDashes(curve, size * 0.3, size * 0.24);
+      }
+    };
     for (const r of g.rivers) drawLine(r.tiles, RIVER_COLOR, size * 0.2, 'river');
     // 橋: 道路と河川が重なるヘックスでは、道路に沿って橋の床板を描く(道路の下に敷く)
     for (const r of g.roads) {
@@ -672,10 +840,7 @@ class BoardScene extends Phaser.Scene {
         gl.beginPath(); gl.moveTo(from.x, from.y); gl.lineTo(centers[i].x, centers[i].y); gl.strokePath();
       }
     }
-    for (const r of g.roads) {
-      const national = r.name.includes('国道');
-      drawLine(r.tiles, national ? ROAD_NATIONAL : ROAD_OTHER, size * (national ? 0.26 : 0.2), 'road');
-    }
+    for (const r of g.roads) drawRoad(r.tiles, r.name.includes('国道'));
 
     // --- 都市名ラベル(静的)。アイコンと所有リングは占領で変わるため drawTowns で毎回描く ---
     for (const t of this.townLabels) t.destroy();
@@ -795,14 +960,10 @@ class BoardScene extends Phaser.Scene {
       const { x, y } = toPixel(sel, size);
       gh.lineStyle(3, 0xffffff, 1);
       gh.strokePoints(hexCorners(x, y, size, 0.95), true);
-      if (!sel.acted) {
-        for (const d of g.units) {
-          if (d.hp > 0 && d.side === 'e' && inRange(g, sel, d)) {
-            const p = toPixel(d, size);
-            gh.lineStyle(3, 0xff2d2d, 1);
-            gh.strokePoints(hexCorners(p.x, p.y, size, 0.95), true);
-          }
-        }
+      for (const d of getAttackTargets(g)) {
+        const p = toPixel(d, size);
+        gh.lineStyle(3, 0xff2d2d, 1);
+        gh.strokePoints(hexCorners(p.x, p.y, size, 0.95), true);
       }
     }
     // townAt 参照を型チェックに使う(将来のホバー表示用)
@@ -907,6 +1068,9 @@ export function createRenderer(parent: HTMLElement): Renderer {
     },
     setCameraMoveHandler(cb) {
       boardBridge.onCameraMove = cb;
+    },
+    setProducePulse(on) {
+      boardBridge.producePulse = on;
     },
     centerOnTile(at) {
       boardBridge.scene?.centerOnTile(at);

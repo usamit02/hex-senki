@@ -1,9 +1,16 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { canProduce } from '../game/rules';
 import { income, producibleHexKeys } from '../game/state';
-import { key } from '../game/hex';
+import { SQRT3, key, toPixel } from '../game/hex';
+import { HEX_SIZE } from '../view/render';
+import { normalizeModel } from '../view/render3d';
 import { getTheme } from '../game/themes';
 import type { Game, Unit } from '../game/types';
 import { FALLBACK_SPEAKERS, fetchSpeakers } from '../audio/voicevox';
+
+/** 生産ボタンのコスト表示用コイン */
+const COIN_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.6" fill="#f7c948" stroke="#a86e00" stroke-width="1.6"/><circle cx="10" cy="10" r="5.2" fill="none" stroke="#a86e00" stroke-width="1.3"/></svg>';
 
 /** 師団長の声の選択肢。VOICEVOX に届けば実際の話者一覧に差し替わる */
 let speakerOptions: Array<{ name: string; styleId: number }> = FALLBACK_SPEAKERS;
@@ -11,6 +18,8 @@ void fetchSpeakers().then((list) => { if (list) speakerOptions = list; });
 
 export interface HudHandlers {
   onProduce(kind: string): void;
+  /** 右ペイン(生産)の開閉が変わった(生産可能ヘックスの点滅連動用) */
+  onRightPaneToggle?(open: boolean): void;
   onEndTurn(): void;
   onNewGame(): void;
   onSave(): void;
@@ -109,9 +118,19 @@ export function createHud(handlers: HudHandlers): Hud {
       if (s2 !== except && !pinnedPanes.has(s2)) el(paneIds[s2]).classList.remove('open');
     });
   };
+  // 右ペインの開閉を main 側へ通知する(変化したときだけ)
+  let lastRightOpen = false;
+  const notifyRightPane = (): void => {
+    const open = el(paneIds.right).classList.contains('open');
+    if (open !== lastRightOpen) {
+      lastRightOpen = open;
+      handlers.onRightPaneToggle?.(open);
+    }
+  };
   const openPane = (side: PaneSide): void => {
     closeOthers(side);
     el(paneIds[side]).classList.add('open');
+    notifyRightPane();
   };
   const tabs: Array<[string, PaneSide]> = [
     ['tab-left', 'left'],
@@ -129,6 +148,7 @@ export function createHud(handlers: HudHandlers): Hud {
         closeOthers(side);
         pane.classList.add('open');
       }
+      notifyRightPane();
     });
   }
   // ピンボタン: 出しっぱなしの切り替え
@@ -143,6 +163,7 @@ export function createHud(handlers: HudHandlers): Hud {
         pinnedPanes.add(side);
         pane.classList.add('pinned', 'open');
       }
+      notifyRightPane();
     });
   });
 
@@ -204,17 +225,117 @@ export function createHud(handlers: HudHandlers): Hud {
     if (e.key === 'Escape') hideContext();
   });
 
+  // --- 生産ボタンの3Dモデルプレビュー(共有レンダラー1つで全ボタンを描く) ---
+  const PV_W = 208;
+  const PV_H = 156;
+  interface ProducePreview {
+    ctx2d: CanvasRenderingContext2D;
+    scene: THREE.Scene | null;
+    model: THREE.Group | null;
+    angle: number;
+  }
+  const previews = new Map<string, ProducePreview>();
+  let pvRenderer: THREE.WebGLRenderer | null = null;
+  const pvCamera = new THREE.PerspectiveCamera(35, PV_W / PV_H, 0.1, 100);
+  pvCamera.position.set(0, 1.55, 3.2);
+  pvCamera.lookAt(0, 0.45, 0);
+  const pvLoader = new GLTFLoader();
+  let pvLoopStarted = false;
+  const drawPreviewFallback = (pv: ProducePreview, short: string): void => {
+    const c = pv.ctx2d;
+    c.clearRect(0, 0, PV_W, PV_H);
+    c.fillStyle = 'rgba(255,255,255,0.92)';
+    c.font = `bold ${Math.round(PV_H * 0.5)}px sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(short, PV_W / 2, PV_H / 2 + 2);
+  };
+  const startPreviewLoop = (): void => {
+    if (pvLoopStarted) return;
+    pvLoopStarted = true;
+    let last = performance.now();
+    const loop = (): void => {
+      requestAnimationFrame(loop);
+      if (!pvRenderer) return;
+      // 右ペインが開いているときだけ描く(閉じている間は負荷ゼロ)
+      if (!el(paneIds.right).classList.contains('open')) return;
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      for (const pv of previews.values()) {
+        if (!pv.scene || !pv.model) continue;
+        pv.angle += 0.9 * dt; // 盤面のモデルと同じ速さでゆっくり回す
+        pv.model.rotation.y = pv.angle;
+        pvRenderer.render(pv.scene, pvCamera);
+        pv.ctx2d.clearRect(0, 0, PV_W, PV_H);
+        pv.ctx2d.drawImage(pvRenderer.domElement, 0, 0);
+      }
+    };
+    requestAnimationFrame(loop);
+  };
+
   let hudRef: Hud;
   hudRef = {
     setup(g) {
       produceBox.replaceChildren();
       produceButtons.clear();
+      previews.clear();
       for (const [kind, def] of Object.entries(g.defs)) {
         const b = document.createElement('button');
-        b.textContent = `${def.name}を生産 (${def.cost}G)`;
+        b.className = 'produce-btn';
+        b.title = `${def.name}を生産 (${def.cost}G)`;
+        const canvas = document.createElement('canvas');
+        canvas.className = 'pv-canvas';
+        canvas.width = PV_W;
+        canvas.height = PV_H;
+        const cost = document.createElement('span');
+        cost.className = 'pv-cost';
+        cost.innerHTML = `${COIN_SVG}<b>${def.cost}</b>`;
+        const name = document.createElement('span');
+        name.className = 'pv-name';
+        name.textContent = def.name;
+        b.append(canvas, cost, name);
         b.onclick = () => handlers.onProduce(kind);
         produceBox.append(b);
         produceButtons.set(kind, b);
+        // 3Dプレビュー: 自軍(青)のモデルを読み込む。無いテーマ・失敗時は略称を描く
+        const ctx2d = canvas.getContext('2d');
+        if (ctx2d) {
+          const pv: ProducePreview = { ctx2d, scene: null, model: null, angle: Math.random() * Math.PI * 2 };
+          previews.set(kind, pv);
+          if (def.model) {
+            pvLoader.loadAsync(`${import.meta.env.BASE_URL}models/${def.model}_blue.glb`).then((gltf) => {
+              if (previews.get(kind) !== pv) return; // 別のゲームの setup で差し替え済み
+              if (!pvRenderer) {
+                try {
+                  pvRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+                  pvRenderer.setSize(PV_W, PV_H, false);
+                  pvRenderer.setClearColor(0x000000, 0);
+                } catch {
+                  pvRenderer = null;
+                }
+              }
+              if (!pvRenderer) {
+                drawPreviewFallback(pv, def.short);
+                return;
+              }
+              const scene = new THREE.Scene();
+              scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+              const dir = new THREE.DirectionalLight(0xffffff, 2.2);
+              dir.position.set(2, 4, 3);
+              scene.add(dir);
+              const model = new THREE.Group();
+              model.add(normalizeModel(gltf.scene));
+              if (def.domain === 'air') model.position.y = 0.35; // 航空ユニットは少し浮かせる
+              scene.add(model);
+              pv.scene = scene;
+              pv.model = model;
+              startPreviewLoop();
+            }).catch(() => drawPreviewFallback(pv, def.short));
+          } else {
+            drawPreviewFallback(pv, def.short);
+          }
+        }
       }
       const hr = document.createElement('div');
       hr.className = 'unit-row';
@@ -430,18 +551,24 @@ export function createHud(handlers: HudHandlers): Hud {
     },
     openPane,
     drawMinimap(g, viewport, world) {
-      // fill を除いた実ヘックスの範囲だけを全体図にする
-      let minCol = Infinity, minRow = Infinity, maxCol = -Infinity, maxRow = -Infinity;
-      for (const t of g.tiles.values()) {
-        if (t.terrain === 'fill') continue;
-        minCol = Math.min(minCol, t.col); maxCol = Math.max(maxCol, t.col);
-        minRow = Math.min(minRow, t.row); maxRow = Math.max(maxRow, t.row);
+      // 盤面と同じピクセル座標系(toPixel と実ヘックスのピクセル範囲)で描く。
+      // 以前は (col,row) の正方格子で描いていたため、ヘックス配置(列ピッチ1.5・
+      // 行ピッチ√3・奇数列の半マスずれ)と合わず、表示枠が左上にずれていた
+      let wld = world;
+      if (!wld || wld.w <= 1 || wld.h <= 1) {
+        // シーン未準備で範囲が取れない場合は、盤面側と同じ方法で範囲を出す
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const t of g.tiles.values()) {
+          if (t.terrain === 'fill') continue;
+          const p = toPixel(t, HEX_SIZE);
+          minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+        }
+        if (!Number.isFinite(minX)) return;
+        wld = { x: minX - HEX_SIZE, y: minY - HEX_SIZE, w: maxX - minX + HEX_SIZE * 2, h: maxY - minY + HEX_SIZE * 2 };
       }
-      if (!Number.isFinite(minCol)) return;
-      const cols = maxCol - minCol + 1;
-      const rows = maxRow - minRow + 1;
       const W = 440;
-      const H = Math.max(80, Math.round((W * rows) / cols));
+      const H = Math.max(80, Math.round((W * wld.h) / wld.w));
       if (minimap.width !== W || minimap.height !== H) {
         minimap.width = W;
         minimap.height = H;
@@ -449,40 +576,44 @@ export function createHud(handlers: HudHandlers): Hud {
       const c = minimap.getContext('2d');
       if (!c) return;
       const theme = getTheme(g.settings.theme);
-      const cw = W / cols;
-      const ch = H / rows;
+      const sx = (px: number): number => ((px - wld.x) / wld.w) * W;
+      const sy = (py: number): number => ((py - wld.y) / wld.h) * H;
+      const cw = (1.5 * HEX_SIZE / wld.w) * W;
+      const ch = (SQRT3 * HEX_SIZE / wld.h) * H;
       c.fillStyle = theme.palette.bg;
       c.fillRect(0, 0, W, H);
       for (const t of g.tiles.values()) {
         if (t.terrain === 'fill') continue;
+        const p = toPixel(t, HEX_SIZE);
         c.fillStyle = theme.palette[t.terrain];
-        c.fillRect((t.col - minCol) * cw, (t.row - minRow) * ch, Math.ceil(cw), Math.ceil(ch));
+        c.fillRect(sx(p.x) - cw / 2, sy(p.y) - ch / 2, Math.ceil(cw), Math.ceil(ch));
       }
       for (const airport of g.airports) {
+        const p = toPixel(airport.at, HEX_SIZE);
         c.fillStyle = airport.owner === 'p' ? '#3f8fe0' : airport.owner === 'e' ? '#e0483f' : '#bfe9ff';
-        c.fillRect((airport.col - minCol) * cw - 1, (airport.row - minRow) * ch - 1, Math.max(3, cw + 2), Math.max(3, ch + 2));
+        c.fillRect(sx(p.x) - cw / 2 - 1, sy(p.y) - ch / 2 - 1, Math.max(3, cw + 2), Math.max(3, ch + 2));
       }
       for (const town of g.towns) {
+        const p = toPixel(town.at, HEX_SIZE);
         c.fillStyle = town.owner === 'p' ? '#3f8fe0' : town.owner === 'e' ? '#e0483f' : '#e8e8e8';
         c.beginPath();
-        c.arc((town.col - minCol + 0.5) * cw, (town.row - minRow + 0.5) * ch, town.capital ? 3.4 : 2.2, 0, Math.PI * 2);
+        c.arc(sx(p.x), sy(p.y), town.capital ? 3.4 : 2.2, 0, Math.PI * 2);
         c.fill();
       }
       for (const u of g.units) {
         if (u.hp <= 0) continue;
-        const tile = [...g.tiles.values()].find((t) => t.x === u.x && t.y === u.y && t.z === u.z);
-        if (!tile || tile.terrain === 'fill') continue;
+        const p = toPixel(u, HEX_SIZE);
         c.fillStyle = u.side === 'p' ? '#1f6fb5' : '#c2392f';
-        c.fillRect((tile.col - minCol) * cw + 0.5, (tile.row - minRow) * ch + 0.5, Math.max(2.4, cw - 1), Math.max(2.4, ch - 1));
+        c.fillRect(sx(p.x) - cw / 2 + 0.5, sy(p.y) - ch / 2 + 0.5, Math.max(2.4, cw - 1), Math.max(2.4, ch - 1));
       }
-      if (viewport && world.w > 0 && world.h > 0) {
+      if (viewport) {
         c.strokeStyle = '#ff2222';
         c.lineWidth = 2;
         c.strokeRect(
-          ((viewport.x - world.x) / world.w) * W,
-          ((viewport.y - world.y) / world.h) * H,
-          (viewport.w / world.w) * W,
-          (viewport.h / world.h) * H,
+          ((viewport.x - wld.x) / wld.w) * W,
+          ((viewport.y - wld.y) / wld.h) * H,
+          (viewport.w / wld.w) * W,
+          (viewport.h / wld.h) * H,
         );
       }
     },

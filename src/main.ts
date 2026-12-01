@@ -10,7 +10,7 @@ import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexCl
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
 import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptures } from './game/rules';
-import { airportAt, createGame, tileAt, townAt, unitAt } from './game/state';
+import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playTurnSfx } from './audio/sfx';
 import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferredInterrupt, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
@@ -105,7 +105,7 @@ function refresh(): void {
   hud.drawMinimap(g, renderer.getViewport(), renderer.worldSize());
 }
 
-function startGame(settings: GameSettings): boolean {
+function startGame(settings: GameSettings, fresh = false): boolean {
   settings = { ...DEFAULT_SETTINGS, ...settings }; // 旧セーブなど新項目が無い設定でも既定値で補う
   lastSettings = settings;
   try {
@@ -143,7 +143,16 @@ function startGame(settings: GameSettings): boolean {
     modelLayer.start(() => game);
     void modelLayer.loadModels(game.defs);
   }
+  if (fresh && game) {
+    // 新規ゲーム開始時: 自首都のヘックスを選択状態にして、右ペイン(生産)を開く
+    const cap = capitalOf(game, 'p');
+    if (cap) {
+      game.selectedHex = cap;
+      game.selected = null;
+    }
+  }
   refresh();
+  if (fresh) hud.openPane('right');
   return true;
 }
 
@@ -165,7 +174,7 @@ function startFromSave(data: SaveData): boolean {
 
 function newGame(): void {
   // ゲーム進行中なら、設定カードの外側クリックでキャンセルして元のゲームへ戻れる
-  showSettingsScreen(lastSettings, startGame, () => game !== null);
+  showSettingsScreen(lastSettings, (s) => startGame(s, true), () => game !== null);
 }
 
 // ---------- 読み上げの間引き ----------
@@ -747,6 +756,7 @@ async function runDelegation(di: number): Promise<boolean> {
 }
 
 const hud = createHud({
+  onRightPaneToggle: (open) => renderer.setProducePulse(open),
   onProduce: (kind) => {
     const g = current();
     const t = g.selectedHex;
@@ -922,14 +932,14 @@ async function boot(): Promise<void> {
     // 設定画面は「新規ゲーム」を押したときにだけ表示する
     const entries = listSaves();
     if (entries.length === 0) {
-      startGame(DEFAULT_SETTINGS);
+      startGame(DEFAULT_SETTINGS, true);
     } else if (entries.length === 1) {
-      if (!startFromSave(entries[0].data)) startGame(DEFAULT_SETTINGS);
+      if (!startFromSave(entries[0].data)) startGame(DEFAULT_SETTINGS, true);
     } else {
       showSaveScreen(entries, {
         onLoad: (i) => startFromSave(listSaves()[i].data),
         onDelete: (i) => deleteSave(i),
-        onNewGame: () => startGame(DEFAULT_SETTINGS),
+        onNewGame: () => startGame(DEFAULT_SETTINGS, true),
       });
     }
   } catch (e) {
