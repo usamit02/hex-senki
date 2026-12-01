@@ -102,6 +102,14 @@ export function playTurnSfx(side: 'p' | 'e'): void {
   }
 }
 
+/** 歩兵の搭乗・降車時: 駆け足の足音(短いノイズのタップを速く連ねる) */
+export function playRunSfx(): void {
+  for (let i = 0; i < 7; i++) {
+    noise({ dur: 0.045, type: 'bandpass', from: i % 2 === 0 ? 950 : 800, gain: 0.13, delay: i * 0.085 });
+    tone({ dur: 0.05, type: 'sine', from: 115, to: 70, gain: 0.07, delay: i * 0.085 });
+  }
+}
+
 /** 占領時の旗揚げファンファーレ(短い上昇アルペジオ) */
 export function playCaptureSfx(): void {
   const notes = [523, 659, 784, 1046];

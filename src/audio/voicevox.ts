@@ -174,8 +174,8 @@ export async function checkVoicevox(speaker: number = FALLBACK_SPEAKER, allySpea
  */
 async function synthesize(text: string, speaker: number, signal?: AbortSignal): Promise<Blob> {
   // デバッグ用: VS Code のデバッグコンソールで VOICEVOX との通信をリアルタイムに確認できるよう、
-  // 送信時と受信時にセリフ内容を出す
-  console.log(`[VOICEVOX] 送信: speaker=${speaker} 「${text}」`);
+  // 送信時と受信時に、時刻(分・秒、桁揃え)とセリフ内容を出す
+  console.log(`[VOICEVOX] ${logStamp()} 送信: speaker=${speaker} 「${text}」`);
   let q: Response;
   try {
     q = await fetchWithTimeout(
@@ -214,8 +214,14 @@ async function synthesize(text: string, speaker: number, signal?: AbortSignal): 
   }
   if (!res.ok) throw new Error(`VOICEVOXがエラーを返しました(HTTP ${res.status})。音声は出ません(字幕ログは動作します)。`);
   const blob = await res.blob();
-  console.log(`[VOICEVOX] 受信: 「${text}」 ${blob.size} bytes`);
+  console.log(`[VOICEVOX] ${logStamp()} 受信: 「${text}」 ${blob.size} bytes`);
   return blob;
+}
+
+/** ログ用の時刻(分と秒だけ、2桁揃え)。例: 04分07秒 */
+function logStamp(): string {
+  const d = new Date();
+  return `${String(d.getMinutes()).padStart(2, '0')}分${String(d.getSeconds()).padStart(2, '0')}秒`;
 }
 
 /**

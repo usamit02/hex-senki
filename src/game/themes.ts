@@ -59,6 +59,12 @@ const MODERN: Theme = {
         { name: '自衛機銃', power: 2, minRange: 1, range: 1, ammo: -1, sfx: 'gun', vs: { infantry: 1, heli: 0.6 } },
       ],
     },
+    ground_spg: {
+      name: '自走砲', short: '砲', hp: 12, move: 3, defense: 1, cost: 30, fuel: 9, domain: 'ground', category: 'spg', model: 'spg', canCapture: false, moveSfx: 'track',
+      weapons: [
+        { name: '榴弾砲', power: 9, minRange: 2, range: 4, ammo: 6, sfx: 'cannon', vs: { tank: 1.1, sam: 1.2, infantry: 1.4, spg: 1, supply: 1.3, jet: 0.2, heli: 0.3 } },
+      ],
+    },
     air_jet: {
       name: '戦闘機', short: '機', hp: 14, move: 8, defense: 2, cost: 35, fuel: 16, domain: 'air', category: 'jet', model: 'jet', canCapture: false, airportOnly: true, moveSfx: 'jet',
       weapons: [
@@ -78,12 +84,6 @@ const MODERN: Theme = {
       weapons: [
         { name: '対戦車ロケット', power: 3, minRange: 1, range: 1, ammo: 3, sfx: 'rocket', vs: { tank: 0.5, heli: 0.5, jet: 0.3, sam: 0.7, infantry: 1, supply: 0.8 } },
         { name: '小銃', power: 3, minRange: 1, range: 1, ammo: -1, sfx: 'gun', vs: { infantry: 1, supply: 0.8, tank: 0.3, sam: 0.4, heli: 0.4, jet: 0.2 } },
-      ],
-    },
-    ground_spg: {
-      name: '自走砲', short: '砲', hp: 12, move: 3, defense: 1, cost: 30, fuel: 9, domain: 'ground', category: 'spg', model: 'spg', canCapture: false, moveSfx: 'track',
-      weapons: [
-        { name: '榴弾砲', power: 9, minRange: 2, range: 4, ammo: 6, sfx: 'cannon', vs: { tank: 1.1, sam: 1.2, infantry: 1.4, spg: 1, supply: 1.3, jet: 0.2, heli: 0.3 } },
       ],
     },
     ground_truck: {

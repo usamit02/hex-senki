@@ -146,6 +146,8 @@ class BoardScene extends Phaser.Scene {
   private gPulse!: Phaser.GameObjects.Graphics;
   /** 生産可能ヘックスのキー集合(refresh で更新) */
   private produceHexes = new Set<string>();
+  /** 移動範囲のヘックス(refresh で更新。点滅表示用) */
+  private reachTiles: Tile[] = [];
   /** 攻撃対象のガンサイト(DOM層。3Dモデルより手前に出す) */
   private sightEls = new Map<Unit, HTMLDivElement>();
   private gTowns!: Phaser.GameObjects.Graphics;
@@ -354,9 +356,17 @@ class BoardScene extends Phaser.Scene {
 
   getViewport(): { x: number; y: number; w: number; h: number } {
     // worldView は描画フレームで更新されるため、カメラ移動直後は古いことがある。
-    // scroll と zoom から同期的に計算する
+    // scroll と zoom から同期的に計算する。
+    // 注意: Phaser の scrollX は「ズーム前の半幅」で中心にアンカーされるため、
+    // そのままでは表示範囲の左上にならない(全体図の赤枠が左上にズレる原因だった)。
+    // worldView.x = scrollX + (width - width/zoom) / 2 が実際の左上
     const cam = this.cameras.main;
-    return { x: cam.scrollX, y: cam.scrollY, w: cam.width / cam.zoom, h: cam.height / cam.zoom };
+    return {
+      x: cam.scrollX + (cam.width - cam.width / cam.zoom) / 2,
+      y: cam.scrollY + (cam.height - cam.height / cam.zoom) / 2,
+      w: cam.width / cam.zoom,
+      h: cam.height / cam.zoom,
+    };
   }
 
   centerOnWorld(x: number, y: number): void {
@@ -605,6 +615,9 @@ class BoardScene extends Phaser.Scene {
     this.drawHighlight(g);
     this.drawUnits(g);
     this.produceHexes = producibleHexKeys(g, 'p');
+    this.reachTiles = g.reach
+      ? [...g.reach.keys()].map((k) => g.tiles.get(k)).filter((t): t is Tile => !!t && !unitAt(g, t))
+      : [];
   }
 
   /** 攻撃対象の敵ユニット上に、透過の赤いガンサイトを出す(点滅は CSS アニメーション) */
@@ -634,7 +647,7 @@ class BoardScene extends Phaser.Scene {
       const p = toPixel(u, HEX_SIZE);
       const sx = (p.x - wv.x) * cam.zoom;
       const sy = (p.y - wv.y) * cam.zoom;
-      const w = HEX_SIZE * 2.3 * cam.zoom;
+      const w = HEX_SIZE * 1.55 * cam.zoom; // ヘックス枠と被らないよう直径は従来の約2/3
       el.style.width = `${w.toFixed(1)}px`;
       el.style.height = `${w.toFixed(1)}px`;
       el.style.transform = `translate(${(sx - w / 2).toFixed(1)}px, ${(sy - w / 2).toFixed(1)}px)`;
@@ -647,23 +660,34 @@ class BoardScene extends Phaser.Scene {
     }
   }
 
-  /** 生産可能ヘックスの点滅ハイライト(右ペインを開いている間だけ、ゆっくり明滅) */
+  /** 点滅ハイライト(毎フレーム描画): 移動範囲と生産可能ヘックスを同じ速さで明滅させる */
   private drawPulse(): void {
     const gp = this.gPulse;
     if (!gp) return;
     gp.clear();
     const g = this.gameRef;
-    if (!g || !boardBridge.producePulse || this.produceHexes.size === 0) return;
+    if (!g) return;
     const s = 0.5 - 0.5 * Math.cos((performance.now() / 2400) * Math.PI * 2);
-    gp.fillStyle(0xffd94d, 0.05 + 0.17 * s);
-    gp.lineStyle(2, 0xffd94d, 0.30 + 0.55 * s);
-    for (const k of this.produceHexes) {
-      const tile = g.tiles.get(k);
-      if (!tile) continue;
-      const { x, y } = toPixel(tile, HEX_SIZE);
-      const pts = hexCorners(x, y, HEX_SIZE, 0.93);
-      gp.fillPoints(pts, true);
-      gp.strokePoints(pts, true);
+    // 移動範囲(選択中ユニットの到達可能ヘックス)
+    if (this.reachTiles.length > 0) {
+      gp.fillStyle(0xffe650, 0.26 + 0.24 * s);
+      for (const t of this.reachTiles) {
+        const { x, y } = toPixel(t, HEX_SIZE);
+        gp.fillPoints(hexCorners(x, y, HEX_SIZE, 0.9), true);
+      }
+    }
+    // 生産可能ヘックス(右ペインを開いている間だけ、移動の黄色と区別して青系で)
+    if (boardBridge.producePulse && this.produceHexes.size > 0) {
+      gp.fillStyle(0x35a7ff, 0.05 + 0.17 * s);
+      gp.lineStyle(2, 0x35a7ff, 0.3 + 0.55 * s);
+      for (const k of this.produceHexes) {
+        const tile = g.tiles.get(k);
+        if (!tile) continue;
+        const { x, y } = toPixel(tile, HEX_SIZE);
+        const pts = hexCorners(x, y, HEX_SIZE, 0.93);
+        gp.fillPoints(pts, true);
+        gp.strokePoints(pts, true);
+      }
     }
   }
 
@@ -822,24 +846,7 @@ class BoardScene extends Phaser.Scene {
       }
     };
     for (const r of g.rivers) drawLine(r.tiles, RIVER_COLOR, size * 0.2, 'river');
-    // 橋: 道路と河川が重なるヘックスでは、道路に沿って橋の床板を描く(道路の下に敷く)
-    for (const r of g.roads) {
-      const centers = r.tiles.map((t) => toPixel(t, size));
-      for (let i = 0; i < r.tiles.length; i++) {
-        const tile = tileByKey(r.tiles[i]);
-        if (!tile || !tile.hasRiver || townHexIds.has(tile.id)) continue;
-        const from = i > 0
-          ? { x: (centers[i - 1].x + centers[i].x) / 2, y: (centers[i - 1].y + centers[i].y) / 2 }
-          : centers[i];
-        const to = i < r.tiles.length - 1
-          ? { x: (centers[i].x + centers[i + 1].x) / 2, y: (centers[i].y + centers[i + 1].y) / 2 }
-          : centers[i];
-        gl.lineStyle(size * 0.46, 0xcbb59a, 1);
-        gl.beginPath(); gl.moveTo(from.x, from.y); gl.lineTo(to.x, to.y); gl.strokePath();
-        gl.lineStyle(size * 0.5, 0x8a6f4d, 0.55);
-        gl.beginPath(); gl.moveTo(from.x, from.y); gl.lineTo(centers[i].x, centers[i].y); gl.strokePath();
-      }
-    }
+    // 橋の表示は廃止(2026-12-01 本人の指示)。道路は河川の上をそのまま通る
     for (const r of g.roads) drawRoad(r.tiles, r.name.includes('国道'));
 
     // --- 都市名ラベル(静的)。アイコンと所有リングは占領で変わるため drawTowns で毎回描く ---
@@ -877,8 +884,20 @@ class BoardScene extends Phaser.Scene {
     for (const town of g.towns) {
       const { x, y } = toPixel(town.at, size);
       const ring = town.owner === 'p' ? player : town.owner === 'e' ? enemy : NEUTRAL;
-      gtw.lineStyle(town.capital ? 4 : 2, ring, 1);
-      gtw.strokeCircle(x, y, S * 0.5);
+      // 首都: 丸枠は付けず、都市アイコンの下に陣営色の星マークだけを描く(丸枠と被って見にくいため)
+      if (town.capital) {
+        const pts: Array<{ x: number; y: number }> = [];
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? S * 0.68 : S * 0.36;
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          pts.push({ x: x + r * Math.cos(a), y: y + r * Math.sin(a) });
+        }
+        gtw.fillStyle(ring, 1);
+        gtw.fillPoints(pts, true);
+      } else {
+        gtw.lineStyle(4, ring, 1);
+        gtw.strokeCircle(x, y, S * 0.5);
+      }
       // 人口でアイコンを描き分ける: 10万人以上=city(高層ビル群)、1万人以上=town(中層ビル)、それ以下=village(家)
       if (town.population >= 100000) {
         gtw.fillStyle(0x2f3b4c, 1);
@@ -917,7 +936,7 @@ class BoardScene extends Phaser.Scene {
     for (const airport of g.airports) {
       const { x, y } = toPixel(airport.at, size);
       const ring = airport.owner === 'p' ? player : airport.owner === 'e' ? enemy : NEUTRAL;
-      gtw.lineStyle(2, ring, 1);
+      gtw.lineStyle(4, ring, 1);
       gtw.strokeCircle(x, y, S * 0.5);
       // 滑走路
       gtw.fillStyle(0x3c4652, 1);
@@ -945,15 +964,6 @@ class BoardScene extends Phaser.Scene {
       gh.strokePoints(hexCorners(x, y, size, 0.97), true);
       gh.fillStyle(0x22d3ee, 0.12);
       gh.fillPoints(hexCorners(x, y, size, 0.97), true);
-    }
-    if (g.reach) {
-      for (const k of g.reach.keys()) {
-        const t = g.tiles.get(k);
-        if (!t || unitAt(g, t)) continue;
-        const { x, y } = toPixel(t, size);
-        gh.fillStyle(0xffe650, 0.5);
-        gh.fillPoints(hexCorners(x, y, size, 0.9), true);
-      }
     }
     const sel = g.selected;
     if (sel) {

@@ -336,5 +336,7 @@ export interface Game {
   pendingFx: BattleFx | null;
   /** 表示待ちの移動効果音(moveUnit が積む) */
   pendingMoveSfx: string | null;
+  /** 表示待ちの駆け足効果音(搭乗・降車時に boardUnit / disembarkUnit が積む) */
+  pendingRunSfx: boolean;
   fxSeq: number;
 }

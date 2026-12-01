@@ -12,7 +12,7 @@ import { UnitModelLayer } from './view/render3d';
 import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptures } from './game/rules';
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
-import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playTurnSfx } from './audio/sfx';
+import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
 import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferredInterrupt, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
@@ -87,6 +87,10 @@ function refresh(): void {
   if (g.pendingMoveSfx) {
     playMoveSfx(g.pendingMoveSfx);
     g.pendingMoveSfx = null;
+  }
+  if (g.pendingRunSfx) {
+    playRunSfx();
+    g.pendingRunSfx = false;
   }
   renderer.draw(g);
   hud.update(g);

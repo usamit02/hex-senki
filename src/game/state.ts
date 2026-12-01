@@ -332,6 +332,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
     pinnedInfo: null,
     pendingFx: null,
     pendingMoveSfx: null,
+    pendingRunSfx: false,
     fxSeq: 0,
   };
   return game;

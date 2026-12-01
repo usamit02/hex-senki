@@ -354,7 +354,7 @@ export function createHud(handlers: HudHandlers): Hud {
     update(g) {
       lastGame = g;
       turnLabel.textContent = `ターン ${g.turn}`;
-      goldLabel.textContent = `資金 ${g.gold.p}(次ターン +${income(g, 'p')})`;
+      goldLabel.innerHTML = `${COIN_SVG} ${g.gold.p}(次ターン +${income(g, 'p')})`;
       message.textContent = g.message;
       const t = g.selectedHex;
       const producible = !!t && producibleHexKeys(g, 'p').has(key(t));

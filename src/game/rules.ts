@@ -30,9 +30,9 @@ export function effectiveDefense(g: Game, defender: Unit, at: Tile): number {
   return def.defense + terrainBonus;
 }
 
-/** 武装ごとの相性倍率 */
+/** 武装ごとの相性倍率。vs に記載のない相手には使えない武装として扱い、0 を返す */
 export function weaponVs(w: WeaponDef, defenderCategory: string): number {
-  return w.vs?.[defenderCategory] ?? 1;
+  return w.vs?.[defenderCategory] ?? 0;
 }
 
 /** その距離で使える武装のうち、最も有効なもの(残弾切れは使えない)。無ければ null */
@@ -40,7 +40,7 @@ export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
   let best: WeaponDef | null = null;
-  let bestScore = -1;
+  let bestScore = 0;
   for (const w of g.defs[attacker.kind].weapons) {
     if (dist < w.minRange || dist > w.range) continue;
     if (g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0) continue;
@@ -55,7 +55,7 @@ export function pickWeaponAfterMove(g: Game, attacker: Unit, defender: Unit, dis
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
   let best: WeaponDef | null = null;
-  let bestScore = -1;
+  let bestScore = 0;
   for (const w of g.defs[attacker.kind].weapons) {
     if (w.range >= 2) continue;
     if (dist < w.minRange || dist > w.range) continue;
@@ -220,6 +220,7 @@ export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   inf.acted = true;
   inf.from = null;
   carrier.acted = true; // 搭乗したら輸送側は行動済み
+  g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
   g.message = `${g.defs[inf.kind].name}が${g.defs[carrier.kind].name}に搭乗しました。`;
 }
 
@@ -234,6 +235,7 @@ export function disembarkUnit(g: Game, carrier: Unit, t: Tile): boolean {
   cargo.acted = true;
   cargo.from = null;
   carrier.acted = true; // 降車したら輸送側も行動済み
+  g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
   g.message = `${g.defs[cargo.kind].name}が${g.defs[carrier.kind].name}から降車しました。`;
   return true;
 }
