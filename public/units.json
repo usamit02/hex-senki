@@ -52,7 +52,7 @@
       "short": "装",
       "hp": 10,
       "move": 6,
-      "defense": 3,
+      "defense": 2,
       "cost": 400,
       "fuel": 40,
       "domain": "ground",
