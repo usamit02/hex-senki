@@ -446,7 +446,7 @@ function isResupplyHex(g: Game, side: Side, u: Unit, t: Tile): boolean {
   const airport = airportAt(g, t);
   const onOwnedTown = !!town && town.owner === side;
   const onOwnedAirport = !!airport && !town && airport.owner === side;
-  if (def.fighter) return onOwnedAirport;
+  //if (def.fighter) return onOwnedAirport;
   return def.domain === 'air' ? onOwnedTown || onOwnedAirport : onOwnedTown;
 }
 
@@ -1157,11 +1157,11 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
     : null;
   const objectives: Objective[] = opts.fixedObjective
     ? [{
-        kind: 'capture', at: opts.fixedObjective.at, name: opts.fixedObjective.name,
-        town: townAt(g, opts.fixedObjective.at) ?? null,
-        airport: airportAt(g, opts.fixedObjective.at) ?? null, capital: false,
-        value: 40, guard: 0, enemyCost: Infinity,
-      }]
+      kind: 'capture', at: opts.fixedObjective.at, name: opts.fixedObjective.name,
+      town: townAt(g, opts.fixedObjective.at) ?? null,
+      airport: airportAt(g, opts.fixedObjective.at) ?? null, capital: false,
+      value: 40, guard: 0, enemyCost: Infinity,
+    }]
     : buildObjectives(g, side);
   const occTargets = opts.fixedObjective ? new Map<Unit, Objective>() : assignOccTargets(g, side, objectives, scopeUnits);
   const divisions = buildDivisions(g, side, objectives, commander, g.turn, scopeUnits ?? undefined, occTargets);

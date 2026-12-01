@@ -60,7 +60,7 @@ const MODERN: Theme = {
       ],
     },
     air_jet: {
-      name: '戦闘機', short: '機', hp: 14, move: 8, defense: 2, cost: 35, fuel: 16, domain: 'air', category: 'jet', model: 'jet', canCapture: false, airport: true, moveSfx: 'jet',
+      name: '戦闘機', short: '機', hp: 14, move: 8, defense: 2, cost: 35, fuel: 16, domain: 'air', category: 'jet', model: 'jet', canCapture: false, airportOnly: true, moveSfx: 'jet',
       weapons: [
         { name: 'ミサイル', power: 8, minRange: 1, range: 1, ammo: 4, sfx: 'missile', vs: { tank: 1.5, sam: 1.2, heli: 1.2, jet: 1, infantry: 0.8, supply: 1 } },
         { name: '機関砲', power: 5, minRange: 1, range: 1, ammo: -1, sfx: 'gun', vs: { heli: 1.2, infantry: 1.3, tank: 0.7, sam: 0.8, supply: 1 } },
@@ -154,7 +154,7 @@ const FANTASY: Theme = {
       weapons: [],
     },
     fantasy_dragon: {
-      name: 'ドラゴン', short: '竜', hp: 20, move: 7, defense: 3, cost: 45, fuel: 14, domain: 'air', category: 'dragon', model: '', canCapture: false, airport: true, moveSfx: 'wing',
+      name: 'ドラゴン', short: '竜', hp: 20, move: 7, defense: 3, cost: 45, fuel: 14, domain: 'air', category: 'dragon', model: '', canCapture: false, airportOnly: true, moveSfx: 'wing',
       weapons: [
         { name: '炎のブレス', power: 9, minRange: 1, range: 1, ammo: 4, sfx: 'fire', vs: { swordsman: 1.4, archer: 1.3, mage: 1.2, priest: 1.2, hero: 0.9, dragon: 1, supply: 1.3 } },
         { name: '爪', power: 6, minRange: 1, range: 1, ammo: -1, sfx: 'sword', vs: { archer: 1.2, mage: 1.2, swordsman: 1, hero: 0.7, dragon: 0.8 } },
@@ -260,7 +260,7 @@ const ROBOT: Theme = {
       ],
     },
     robot_battleship: {
-      name: '宇宙戦艦', short: '艦', hp: 40, move: 5, defense: 4, cost: 80, fuel: 15, domain: 'air', category: 'battleship', model: '', canCapture: false, airport: true, moveSfx: 'engine',
+      name: '宇宙戦艦', short: '艦', hp: 40, move: 5, defense: 4, cost: 80, fuel: 15, domain: 'air', category: 'battleship', model: '', canCapture: false, airportOnly: true, moveSfx: 'engine',
       weapons: [
         { name: '主砲', power: 11, minRange: 2, range: 3, ammo: 8, sfx: 'beam', vs: { heavy: 1.3, ms: 1.2, aa: 1.3, battleship: 1, pod: 0.7, supply: 1.3 } },
         { name: '副砲', power: 7, minRange: 1, range: 2, ammo: -1, sfx: 'cannon', vs: { ms: 1, pod: 1.1, heavy: 0.9, supply: 1.1 } },
