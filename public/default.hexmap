@@ -4,6 +4,16 @@
     "road_min_hex_count": 4,
     "river_min_hex_count": 3
   },
+  "name": "札幌争奪戦",
+  "cities": {
+    "p": "砂川市",
+    "e": "苫小牧市"
+  },
+  "gold": {
+    "p": 2000,
+    "e": 2000
+  },
+  "units": [],
   "hexes": [
     {
       "id": 1,
