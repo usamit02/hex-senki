@@ -3,7 +3,7 @@ import { executePlan } from './game/ai/v29/planner';
 import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
-import { loadMap, loadThemeUnitDefs } from './game/data';
+import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
 import { addSave, applySave, deleteSave, listSaves, makeSaveData, type SaveData } from './game/save';
 import { showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
@@ -176,9 +176,70 @@ function startFromSave(data: SaveData): boolean {
   return true;
 }
 
+/** 既定マップ(public/default.hexmap)を読み直して現在のマップにする(失敗時は現在のマップのまま続ける) */
+async function reloadDefaultMap(): Promise<void> {
+  try {
+    mapData = await loadMap();
+  } catch (e) {
+    hud.showError(`default.hexmap を読み込めませんでした(${e instanceof Error ? e.message : String(e)})。現在のマップで続けます。`);
+  }
+}
+
+/**
+ * 新規ゲームの前に、ローカルPCから .hexmap ファイルを選ばせる。
+ * ファイルが選ばれればそれを読み込み、キャンセルされたら default.hexmap を読み込む。
+ * どちらの場合も読み込みが終わってから next を呼ぶ
+ */
+function pickHexmapThen(next: () => void): void {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.hexmap';
+  input.style.display = 'none';
+  document.body.appendChild(input);
+  let settled = false;
+  const finish = (): void => {
+    if (!settled) {
+      settled = true;
+      input.remove();
+      next();
+    }
+  };
+  const useDefault = (): void => {
+    void reloadDefaultMap().then(finish);
+  };
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    if (!file) {
+      useDefault();
+      return;
+    }
+    void file.text().then((text) => {
+      try {
+        mapData = parseHexmap(JSON.parse(text) as unknown);
+        finish();
+      } catch (e) {
+        hud.showError(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。default.hexmap を読み込みます。`);
+        useDefault();
+      }
+    }, useDefault);
+  });
+  input.addEventListener('cancel', useDefault);
+  // 'cancel' イベントに未対応のブラウザ向けの保険: ダイアログが閉じて少し待っても
+  // 何も起きていなければキャンセル扱いにする(change が先に来た場合は settled で無効化される)
+  window.addEventListener('focus', () => {
+    setTimeout(() => {
+      if (!settled && !input.files?.length) useDefault();
+    }, 500);
+  }, { once: true });
+  input.click();
+}
+
 function newGame(): void {
+  // まず .hexmap を選ばせ(キャンセル時は default.hexmap)、それから設定画面を開く。
   // ゲーム進行中なら、設定カードの外側クリックでキャンセルして元のゲームへ戻れる
-  showSettingsScreen(lastSettings, (s) => startGame(s, true), () => game !== null);
+  pickHexmapThen(() => {
+    showSettingsScreen(lastSettings, (s) => startGame(s, true), () => game !== null);
+  });
 }
 
 // ---------- 読み上げの間引き ----------
@@ -943,7 +1004,7 @@ async function boot(): Promise<void> {
       showSaveScreen(entries, {
         onLoad: (i) => startFromSave(listSaves()[i].data),
         onDelete: (i) => deleteSave(i),
-        onNewGame: () => startGame(DEFAULT_SETTINGS, true),
+        onNewGame: () => pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)),
       });
     }
   } catch (e) {

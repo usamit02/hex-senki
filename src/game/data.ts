@@ -3,9 +3,8 @@ import { validateUnitDefs } from './validate';
 
 const base = import.meta.env.BASE_URL;
 
-/** 読み込むファイル名(public/ に置く)。地形は hex.json、初期配置・首都は map.json */
-export const MAP_FILE = 'map.json';
-export const HEX_FILE = 'hex.json';
+/** 起動時に自動で読み込む既定マップ(public/ に置く)。.hexmap 形式(地形+初期配置・首都を1ファイルに統合した JSON) */
+export const DEFAULT_HEXMAP_FILE = 'default.hexmap';
 
 async function fetchJson<T>(file: string): Promise<T> {
   const res = await fetch(`${base}${file}`);
@@ -50,25 +49,33 @@ export async function loadThemeUnitDefs(): Promise<Partial<Record<ThemeId, UnitD
   }
 }
 
-export async function loadMap(): Promise<MapData> {
-  const [map, hexMap] = await Promise.all([
-    fetchJson<MapConfig>(MAP_FILE),
-    fetchJson<HexMapData>(HEX_FILE),
-  ]);
-  // 首都指定は citys が正式形だが、cities に { p, e } の形で書かれたファイルも受け付ける
-  const rawCities: unknown = (map as { cities?: unknown }).cities;
-  const citys = map.citys
+/**
+ * .hexmap 形式(地形データとマップ設定を1つの JSON に統合したもの)を MapData へ変換する。
+ * 首都指定は citys が正式形だが、cities に { p, e } の形で書かれたファイルも受け付ける
+ */
+export function parseHexmap(raw: unknown): MapData {
+  const obj = (raw ?? {}) as MapConfig & HexMapData & { cities?: unknown };
+  if (!Array.isArray(obj.hexes) || obj.hexes.length === 0) {
+    throw new Error('.hexmap: hexes が空です');
+  }
+  const rawCities: unknown = obj.cities;
+  const citys = obj.citys
     ?? (rawCities && typeof rawCities === 'object' && !Array.isArray(rawCities)
       ? (rawCities as Partial<Record<Side, string>>)
       : undefined);
   return {
-    ...map,
+    ...obj,
     citys,
     cities: Array.isArray(rawCities) ? rawCities : [],
-    hexes: hexMap.hexes,
-    roads: hexMap.roads ?? [],
-    rivers: hexMap.rivers ?? [],
-    towns: hexMap.towns ?? [],
-    airports: hexMap.airports ?? [],
+    hexes: obj.hexes,
+    roads: obj.roads ?? [],
+    rivers: obj.rivers ?? [],
+    towns: obj.towns ?? [],
+    airports: obj.airports ?? [],
   };
+}
+
+/** 起動時に自動で読み込む既定マップ(public/default.hexmap) */
+export async function loadMap(): Promise<MapData> {
+  return parseHexmap(await fetchJson<unknown>(DEFAULT_HEXMAP_FILE));
 }

@@ -174,10 +174,10 @@ function resolveLines(kind: LineFeature['kind'], lines: LineData[], tilesById: M
   return out;
 }
 
-/** units.json と map.json / hex.json から、新しいゲームを作る */
+/** units.json と default.hexmap から、新しいゲームを作る */
 export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings = DEFAULT_SETTINGS): Game {
   settings = { ...settings, zoc: normalizeZoc(settings.zoc) }; // 旧セーブの boolean 表記を変換する
-  if (!Array.isArray(map.hexes) || map.hexes.length === 0) throw new Error('hex.json: hexes が空です');
+  if (!Array.isArray(map.hexes) || map.hexes.length === 0) throw new Error('default.hexmap: hexes が空です');
   // マップサイズは 128x128 に固定(AI演算の最適化のため)。データが不足する場合はエラーで終了する
   {
     let mc = 0;
@@ -193,7 +193,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
     const need = MAX_MAP_COLS * MAX_MAP_ROWS;
     if (mc !== MAX_MAP_COLS || mr !== MAX_MAP_ROWS || seen.size !== need) {
       throw new Error(
-        `hex.json: マップサイズは ${MAX_MAP_COLS}x${MAX_MAP_ROWS} 固定です。データが不足しています(現在の範囲 ${mc}x${mr}、ヘックス ${seen.size}/${need} 件)。128x128 の hex.json を用意してください`,
+        `default.hexmap: マップサイズは ${MAX_MAP_COLS}x${MAX_MAP_ROWS} 固定です。データが不足しています(現在の範囲 ${mc}x${mr}、ヘックス ${seen.size}/${need} 件)。128x128 の .hexmap を用意してください`,
       );
     }
   }
@@ -204,18 +204,18 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
   let maxRow = 0;
   for (const h of map.hexes) {
     if (!Number.isInteger(h.col) || !Number.isInteger(h.row) || h.col < 0 || h.row < 0) {
-      throw new Error(`hex.json: hex id=${h.id} の col / row が正しくありません`);
+      throw new Error(`default.hexmap: hex id=${h.id} の col / row が正しくありません`);
     }
     if (h.col >= MAX_MAP_COLS || h.row >= MAX_MAP_ROWS) {
-      throw new Error(`hex.json: hex id=${h.id} (col=${h.col}, row=${h.row}) が上限 ${MAX_MAP_COLS}×${MAX_MAP_ROWS} を超えています`);
+      throw new Error(`default.hexmap: hex id=${h.id} (col=${h.col}, row=${h.row}) が上限 ${MAX_MAP_COLS}×${MAX_MAP_ROWS} を超えています`);
     }
     if (!isTerrainKind(h.terrain)) {
       throw new Error(
-        `hex.json: hex id=${h.id} (col=${h.col}, row=${h.row}) の地形 "${h.terrain}" は未対応です(plain / forest / mountain / water / marsh / fill)`,
+        `default.hexmap: hex id=${h.id} (col=${h.col}, row=${h.row}) の地形 "${h.terrain}" は未対応です(plain / forest / mountain / water / marsh / fill)`,
       );
     }
     const c = fromOffset(h.col, h.row);
-    if (tiles.has(key(c))) throw new Error(`hex.json: col=${h.col}, row=${h.row} のマスが重複しています`);
+    if (tiles.has(key(c))) throw new Error(`default.hexmap: col=${h.col}, row=${h.row} のマスが重複しています`);
     const tile: Tile = {
       x: c.x, y: c.y, z: c.z,
       terrain: h.terrain,
@@ -283,7 +283,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
   const airports: Airport[] = [];
   for (const a of map.airports ?? []) {
     const tile = tilesById.get(a.hex_id);
-    if (!tile) throw new Error(`hex.json: airports の "${a.name}" の hex_id=${a.hex_id} が hexes に見つかりません`);
+    if (!tile) throw new Error(`default.hexmap: airports の "${a.name}" の hex_id=${a.hex_id} が hexes に見つかりません`);
     tile.airport = true;
     tile.facility = true;
     airports.push({ name: a.name, hexId: a.hex_id, at: { x: tile.x, y: tile.y, z: tile.z }, col: tile.col, row: tile.row, owner: null });
