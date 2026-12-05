@@ -5,8 +5,10 @@ import type { Game, GameSettings, MapData, Side, Unit } from './types';
 /**
  * 進行セーブ。localStorage に最大16件まで保存する。
  * 保存するのは設定・ターン・資金・ユニット配置(HP/残弾/燃料)・town所有と、
- * セーブしたときのマップへの参照(mapKey)。マップ本体はキー別に1部だけ
- * localStorage へ保存し、複数のセーブで共有する(ロード時にそのマップを復元する)。
+ * セーブしたときのマップの識別情報(ファイル名とフィンガープリント)だけ。
+ * マップ本体は保存しない。ロード時は、同じマップが読み込み済みならそのまま、
+ * default マップなら再取得し、それ以外はファイル選択ダイアログで
+ * そのマップの .hexmap ファイルを選んでもらう(main.ts の ensureSaveMap)。
  */
 
 export const MAX_SAVES = 16;
@@ -31,10 +33,14 @@ export interface SaveData {
   }>;
   towns: Array<{ hexId: number; owner: Side | null }>;
   airports?: Array<{ hexId: number; owner: Side | null }>;
-  /** セーブしたときのマップへの参照(storeMapData のキー)。旧セーブには無い */
-  mapKey?: string;
-  /** マップ名(マップデータが見つからない場合の表示用) */
+  /** セーブしたときのマップのフィンガープリント(fingerprintMap)。旧セーブには無い */
+  mapFp?: string;
+  /** セーブしたときのマップのファイル名(ダイアログで選んでもらう際の案内用) */
+  mapFile?: string;
+  /** マップ名(表示用) */
   mapName?: string;
+  /** 旧方式(マップ本体を localStorage に保存していた頃)の参照。読み込み時の移行用に残す */
+  mapKey?: string;
   /** プレイヤー側の師団指定。unit は保存時の units 配列(生存ユニットのみ)のインデックス。-1 は師団長未指定 */
   delegations?: Array<{ unit: number; objectiveKey: string }>;
   /** 師団長の声(師団パネルで選択)。未保存なら設定画面の値を使う */
@@ -112,21 +118,12 @@ function mapFingerprint(json: string): string {
 }
 
 /**
- * マップデータを localStorage に保存し、参照キーを返す。保存できなければ null。
- * fill ヘックスは読み込み時に補完されるため除いて保存する(容量対策)
+ * マップのフィンガープリントを計算する。fill ヘックスは読み込み時に補完されるため
+ * 除いて判定する(fill 入りのファイルと省略したファイルが同じマップとして一致する)
  */
-export function storeMapData(map: MapData): string | null {
-  try {
-    const slim = { ...map, hexes: map.hexes.filter((h) => h.terrain !== 'fill') };
-    const json = JSON.stringify(slim);
-    const fp = mapFingerprint(json);
-    if (!localStorage.getItem(MAP_KEY_PREFIX + fp)) {
-      localStorage.setItem(MAP_KEY_PREFIX + fp, json);
-    }
-    return fp;
-  } catch {
-    return null;
-  }
+export function fingerprintMap(map: MapData): string {
+  const slim = { ...map, hexes: map.hexes.filter((h) => h.terrain !== 'fill') };
+  return mapFingerprint(JSON.stringify(slim));
 }
 
 /** storeMapData で保存したマップを読み戻す。無ければ null */
@@ -155,17 +152,15 @@ function pruneStoredMaps(): void {
   }
 }
 
-/** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップも一緒に保存して参照をセーブに残す */
-export function addSave(g: Game, label: string, map?: MapData): boolean {
+/** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップの識別情報(指紋・名前・ファイル名)だけをセーブに残す */
+export function addSave(g: Game, label: string, map?: MapData, mapFile?: string): boolean {
   const entries = listSaves();
   if (entries.length >= MAX_SAVES) return false;
   const data = makeSaveData(g);
   if (map) {
-    const fp = storeMapData(map);
-    if (fp) {
-      data.mapKey = fp;
-      data.mapName = map.name;
-    }
+    data.mapFp = fingerprintMap(map);
+    data.mapName = map.name;
+    data.mapFile = mapFile;
   }
   entries.push({ savedAt: Date.now(), label, data });
   writeSaves(entries);

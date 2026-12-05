@@ -4,7 +4,7 @@ import { getTheme } from '../game/themes';
 /** セーブ選択画面(起動時・ロード時)。一覧から選んで読み込む */
 
 export interface SaveScreenHandlers {
-  onLoad: (index: number) => boolean;
+  onLoad: (index: number) => boolean | Promise<boolean>;
   onDelete: (index: number) => void;
   onNewGame: () => void;
   /** 起動時以外(ゲーム中)だけ閉じられるようにする */
@@ -32,7 +32,10 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
       load.type = 'button';
       load.textContent = '読み込む';
       load.onclick = () => {
-        if (handlers.onLoad(i)) screen.hidden = true;
+        // 非同期の読み込み(マップのファイル選択など)でも、成功したときだけ画面を閉じる
+        void Promise.resolve(handlers.onLoad(i)).then((ok) => {
+          if (ok) screen.hidden = true;
+        });
       };
       const del = document.createElement('button');
       del.type = 'button';
