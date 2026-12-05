@@ -4,7 +4,7 @@ import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
-import { addSave, applySave, deleteSave, listSaves, makeSaveData, type SaveData } from './game/save';
+import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
@@ -43,6 +43,8 @@ modelLayer.onAvailable = (ok) => {
 
 let game: Game | null = null;
 let mapData: MapData;
+/** 現在のマップの出所ファイル名(default マップは 'default.hexmap'、ダイアログで選んだ場合はそのファイル名) */
+let mapFileName = 'default.hexmap';
 /** public/units.json から読んだテーマ別ユニット定義(あれば themes.ts の組み込みより優先) */
 let fileDefs: Partial<Record<ThemeId, UnitDefs>> = {};
 let lastSettings: GameSettings = DEFAULT_SETTINGS;
@@ -160,8 +162,68 @@ function startGame(settings: GameSettings, fresh = false): boolean {
   return true;
 }
 
+/**
+ * セーブしたときのマップを用意する。
+ * 同じマップが読み込み済みならそのまま、default マップなら再取得し、
+ * それ以外はファイル選択ダイアログでその .hexmap を選んでもらう。
+ * 用意できなければ false(読み込み中止)
+ */
+async function ensureSaveMap(data: SaveData): Promise<boolean> {
+  if (!data.mapFp) {
+    // 旧方式のセーブ: マップ本体を保存していた頃の参照があれば、そこから復元を試みる
+    if (data.mapKey) {
+      const m = loadStoredMap(data.mapKey);
+      if (m) {
+        mapData = m;
+        mapFileName = data.mapFile ?? 'default.hexmap';
+        return true;
+      }
+    }
+    return true; // マップ情報のない旧セーブは、現在のマップで読む(従来動作)
+  }
+  if (fingerprintMap(mapData) === data.mapFp) return true; // 既に同じマップが読み込まれている
+  if (data.mapFile === 'default.hexmap') {
+    try {
+      const m = await loadMap();
+      if (fingerprintMap(m) === data.mapFp) {
+        mapData = m;
+        mapFileName = 'default.hexmap';
+        return true;
+      }
+    } catch {
+      // 取得できない場合はダイアログへ回す
+    }
+  }
+  hud.showError(`このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`);
+  const file = await openHexmapPicker();
+  if (!file) return false;
+  try {
+    const m = parseHexmap(JSON.parse(await file.text()) as unknown);
+    if (fingerprintMap(m) !== data.mapFp) {
+      hud.showError(`選ばれたファイルは、このセーブのマップ「${data.mapName ?? '不明'}」とは異なるようです。読み込みを中止しました。`);
+      return false;
+    }
+    mapData = m;
+    mapFileName = file.name;
+    return true;
+  } catch (e) {
+    hud.showError(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。読み込みを中止しました。`);
+    return false;
+  }
+}
+
+/**
+ * このセーブの読み込みに、マップファイルの選択が必要かどうか。
+ * 現在読み込まれているマップ(起動直後は default)と同じなら不要
+ */
+function saveNeedsMapFile(data: SaveData): boolean {
+  if (!data.mapFp) return false;
+  return fingerprintMap(mapData) !== data.mapFp;
+}
+
 /** セーブデータからゲームを開始する */
-function startFromSave(data: SaveData): boolean {
+async function startFromSave(data: SaveData): Promise<boolean> {
+  if (!(await ensureSaveMap(data))) return false;
   if (!startGame(data.settings)) return false;
   if (!game) return false;
   try {
@@ -180,9 +242,45 @@ function startFromSave(data: SaveData): boolean {
 async function reloadDefaultMap(): Promise<void> {
   try {
     mapData = await loadMap();
+    mapFileName = 'default.hexmap';
   } catch (e) {
     hud.showError(`default.hexmap を読み込めませんでした(${e instanceof Error ? e.message : String(e)})。現在のマップで続けます。`);
   }
+}
+
+/**
+ * ローカルPCから .hexmap ファイルを選ばせる。選ばれたらその File、
+ * キャンセルされたら null を返す
+ */
+function openHexmapPicker(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.hexmap';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    let settled = false;
+    const finish = (file: File | null): void => {
+      if (!settled) {
+        settled = true;
+        input.remove();
+        resolve(file);
+      }
+    };
+    input.addEventListener('change', () => finish(input.files?.[0] ?? null));
+    input.addEventListener('cancel', () => finish(null));
+    // 'cancel' イベントに未対応のブラウザ向けの保険: ダイアログが閉じて少し待っても
+    // 何も起きていなければキャンセル扱いにする(change が先に来た場合は settled で無効化される)
+    window.addEventListener('focus', () => {
+      setTimeout(() => {
+        if (!settled && !input.files?.length) finish(null);
+      }, 500);
+    }, { once: true });
+    // ファイルダイアログはブラウザの仕様でユーザーのクリック操作からでないと開けない。
+    // 呼び出し側は必ずクリックの流れの中で呼ぶこと(起動時の自動ロードでは開けないため、
+    // マップファイルが必要なセーブは boot 側でセーブ画面を経由させる)
+    input.click();
+  });
 }
 
 /**
@@ -191,47 +289,20 @@ async function reloadDefaultMap(): Promise<void> {
  * どちらの場合も読み込みが終わってから next を呼ぶ
  */
 function pickHexmapThen(next: () => void): void {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.hexmap';
-  input.style.display = 'none';
-  document.body.appendChild(input);
-  let settled = false;
-  const finish = (): void => {
-    if (!settled) {
-      settled = true;
-      input.remove();
-      next();
-    }
-  };
-  const useDefault = (): void => {
-    void reloadDefaultMap().then(finish);
-  };
-  input.addEventListener('change', () => {
-    const file = input.files?.[0];
-    if (!file) {
-      useDefault();
-      return;
-    }
-    void file.text().then((text) => {
+  void openHexmapPicker().then(async (file) => {
+    if (file) {
       try {
-        mapData = parseHexmap(JSON.parse(text) as unknown);
-        finish();
+        mapData = parseHexmap(JSON.parse(await file.text()) as unknown);
+        mapFileName = file.name;
+        next();
+        return;
       } catch (e) {
         hud.showError(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。default.hexmap を読み込みます。`);
-        useDefault();
       }
-    }, useDefault);
+    }
+    await reloadDefaultMap();
+    next();
   });
-  input.addEventListener('cancel', useDefault);
-  // 'cancel' イベントに未対応のブラウザ向けの保険: ダイアログが閉じて少し待っても
-  // 何も起きていなければキャンセル扱いにする(change が先に来た場合は settled で無効化される)
-  window.addEventListener('focus', () => {
-    setTimeout(() => {
-      if (!settled && !input.files?.length) useDefault();
-    }, 500);
-  }, { once: true });
-  input.click();
 }
 
 function newGame(): void {
@@ -833,7 +904,7 @@ const hud = createHud({
     const g = game;
     if (!g) return;
     const label = `${getTheme(g.settings.theme).label} ターン${g.turn}`;
-    if (addSave(g, label)) {
+    if (addSave(g, label, mapData, mapFileName)) {
       g.message = 'セーブしました。';
     } else {
       hud.showError('セーブは最大16件までです。ロード画面から不要なセーブを削除してください。');
@@ -997,12 +1068,14 @@ async function boot(): Promise<void> {
   try {
     [mapData, fileDefs] = await Promise.all([loadMap(), loadThemeUnitDefs()]);
     // 起動時のセーブ判定: なければ通常起動、1件だけならそれを読み込み、複数なら選択画面を出す。
-    // 設定画面は「新規ゲーム」を押したときにだけ表示する
+    // 設定画面は「新規ゲーム」を押したときにだけ表示する。
+    // ただし、読み込みにマップファイルの選択が必要なセーブは、ファイルダイアログが
+    // ユーザーのクリックからでないと開けないため、1件でも選択画面を経由させる
     const entries = listSaves();
     if (entries.length === 0) {
       startGame(DEFAULT_SETTINGS, true);
-    } else if (entries.length === 1) {
-      if (!startFromSave(entries[0].data)) startGame(DEFAULT_SETTINGS, true);
+    } else if (entries.length === 1 && !saveNeedsMapFile(entries[0].data)) {
+      if (!(await startFromSave(entries[0].data))) startGame(DEFAULT_SETTINGS, true);
     } else {
       showSaveScreen(entries, {
         onLoad: (i) => startFromSave(listSaves()[i].data),
