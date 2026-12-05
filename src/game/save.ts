@@ -1,10 +1,12 @@
 import { fromOffset, key } from './hex';
-import type { Game, GameSettings, Side, Unit } from './types';
+import { parseHexmap } from './data';
+import type { Game, GameSettings, MapData, Side, Unit } from './types';
 
 /**
  * 進行セーブ。localStorage に最大16件まで保存する。
- * 保存するのは設定・ターン・資金・ユニット配置(HP/残弾/燃料)・town所有だけで、
- * マップ自体(hex.json)は保存しない(再開時は現在のマップデータに状態を重ねる)。
+ * 保存するのは設定・ターン・資金・ユニット配置(HP/残弾/燃料)・town所有と、
+ * セーブしたときのマップへの参照(mapKey)。マップ本体はキー別に1部だけ
+ * localStorage へ保存し、複数のセーブで共有する(ロード時にそのマップを復元する)。
  */
 
 export const MAX_SAVES = 16;
@@ -29,6 +31,10 @@ export interface SaveData {
   }>;
   towns: Array<{ hexId: number; owner: Side | null }>;
   airports?: Array<{ hexId: number; owner: Side | null }>;
+  /** セーブしたときのマップへの参照(storeMapData のキー)。旧セーブには無い */
+  mapKey?: string;
+  /** マップ名(マップデータが見つからない場合の表示用) */
+  mapName?: string;
   /** プレイヤー側の師団指定。unit は保存時の units 配列(生存ユニットのみ)のインデックス。-1 は師団長未指定 */
   delegations?: Array<{ unit: number; objectiveKey: string }>;
   /** 師団長の声(師団パネルで選択)。未保存なら設定画面の値を使う */
@@ -93,12 +99,77 @@ export function makeSaveData(g: Game): SaveData {
   };
 }
 
-/** セーブを追加する。16件を超える場合は false */
-export function addSave(g: Game, label: string): boolean {
+const MAP_KEY_PREFIX = 'hexsenki.map.';
+
+/** マップ内容のフィンガープリント(同一マップなら同じキーになる) */
+function mapFingerprint(json: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < json.length; i++) {
+    h ^= json.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${json.length.toString(36)}-${(h >>> 0).toString(36)}`;
+}
+
+/**
+ * マップデータを localStorage に保存し、参照キーを返す。保存できなければ null。
+ * fill ヘックスは読み込み時に補完されるため除いて保存する(容量対策)
+ */
+export function storeMapData(map: MapData): string | null {
+  try {
+    const slim = { ...map, hexes: map.hexes.filter((h) => h.terrain !== 'fill') };
+    const json = JSON.stringify(slim);
+    const fp = mapFingerprint(json);
+    if (!localStorage.getItem(MAP_KEY_PREFIX + fp)) {
+      localStorage.setItem(MAP_KEY_PREFIX + fp, json);
+    }
+    return fp;
+  } catch {
+    return null;
+  }
+}
+
+/** storeMapData で保存したマップを読み戻す。無ければ null */
+export function loadStoredMap(fp: string): MapData | null {
+  try {
+    const raw = localStorage.getItem(MAP_KEY_PREFIX + fp);
+    if (!raw) return null;
+    return parseHexmap(JSON.parse(raw) as unknown);
+  } catch {
+    return null;
+  }
+}
+
+/** どのセーブからも参照されていないマップデータを削除する */
+function pruneStoredMaps(): void {
+  try {
+    const used = new Set(listSaves().map((e) => e.data.mapKey).filter(Boolean));
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(MAP_KEY_PREFIX) && !used.has(k.slice(MAP_KEY_PREFIX.length))) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // 整理できなくても本処理は続行する
+  }
+}
+
+/** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップも一緒に保存して参照をセーブに残す */
+export function addSave(g: Game, label: string, map?: MapData): boolean {
   const entries = listSaves();
   if (entries.length >= MAX_SAVES) return false;
-  entries.push({ savedAt: Date.now(), label, data: makeSaveData(g) });
+  const data = makeSaveData(g);
+  if (map) {
+    const fp = storeMapData(map);
+    if (fp) {
+      data.mapKey = fp;
+      data.mapName = map.name;
+    }
+  }
+  entries.push({ savedAt: Date.now(), label, data });
   writeSaves(entries);
+  pruneStoredMaps();
   return true;
 }
 
@@ -106,6 +177,7 @@ export function deleteSave(index: number): void {
   const entries = listSaves();
   entries.splice(index, 1);
   writeSaves(entries);
+  pruneStoredMaps();
 }
 
 /** セーブデータをゲームへ反映する(createGame 直後のゲームに呼ぶ) */

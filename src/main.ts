@@ -4,7 +4,7 @@ import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
-import { addSave, applySave, deleteSave, listSaves, makeSaveData, type SaveData } from './game/save';
+import { addSave, applySave, deleteSave, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
@@ -162,6 +162,15 @@ function startGame(settings: GameSettings, fresh = false): boolean {
 
 /** セーブデータからゲームを開始する */
 function startFromSave(data: SaveData): boolean {
+  // セーブしたときのマップを復元する(別のマップで作ったセーブを現在のマップへ重ねない)
+  if (data.mapKey) {
+    const m = loadStoredMap(data.mapKey);
+    if (m) {
+      mapData = m;
+    } else {
+      hud.showError(`このセーブのマップ「${data.mapName ?? '不明'}」のデータが見つかりません。現在のマップで読み込みます。`);
+    }
+  }
   if (!startGame(data.settings)) return false;
   if (!game) return false;
   try {
@@ -833,7 +842,7 @@ const hud = createHud({
     const g = game;
     if (!g) return;
     const label = `${getTheme(g.settings.theme).label} ターン${g.turn}`;
-    if (addSave(g, label)) {
+    if (addSave(g, label, mapData)) {
       g.message = 'セーブしました。';
     } else {
       hud.showError('セーブは最大16件までです。ロード画面から不要なセーブを削除してください。');
