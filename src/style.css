@@ -93,6 +93,7 @@ button.big{width:100%;padding:10px;font-size:1.05rem}
 .save-row span{flex:1}
 #save-screen .save-row{color:#eef2f6}
 #save-screen p{color:#c9d4df}
+#save-error{color:#ffb3b3;background:rgba(200,40,40,.18);border:1px solid rgba(255,120,120,.55);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.5}
 .hp-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:7}
 .capture-flag{position:absolute;left:0;top:0;pointer-events:none;will-change:transform;animation:flag-life 2.6s ease-out forwards}
 .capture-flag .flag-grow{transform-box:fill-box;transform-origin:8% 100%;animation:flag-grow .55s cubic-bezier(.2,1.6,.4,1)}

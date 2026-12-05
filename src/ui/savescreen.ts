@@ -11,12 +11,21 @@ export interface SaveScreenHandlers {
   onClose?: () => void;
 }
 
+/** セーブ画面の中に案内・エラー文を出す(背面の下ペインは暗転で読めないため)。null で消す */
+export function setSaveScreenError(text: string | null): void {
+  const el = document.getElementById('save-error');
+  if (!el) return;
+  el.textContent = text ?? '';
+  el.hidden = !text;
+}
+
 export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandlers): void {
   const screen = document.getElementById('save-screen');
   const list = document.getElementById('save-list');
   const newBtn = document.getElementById('save-new') as HTMLButtonElement | null;
   const closeBtn = document.getElementById('save-close') as HTMLButtonElement | null;
   if (!screen || !list || !newBtn) return;
+  setSaveScreenError(null);
   screen.hidden = false;
 
   const render = (items: SaveEntry[]): void => {
@@ -32,6 +41,7 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
       load.type = 'button';
       load.textContent = '読み込む';
       load.onclick = () => {
+        setSaveScreenError(null);
         // 非同期の読み込み(マップのファイル選択など)でも、成功したときだけ画面を閉じる
         void Promise.resolve(handlers.onLoad(i)).then((ok) => {
           if (ok) screen.hidden = true;

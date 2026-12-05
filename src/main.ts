@@ -5,7 +5,7 @@ import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
 import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
-import { showSaveScreen } from './ui/savescreen';
+import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
@@ -162,6 +162,12 @@ function startGame(settings: GameSettings, fresh = false): boolean {
   return true;
 }
 
+/** セーブ読み込み中の案内・エラーを、下ペインとセーブ画面内の両方に出す(セーブ画面表示中は背面が暗転して下ペインが読めないため) */
+function saveFlowMessage(text: string): void {
+  hud.showError(text);
+  setSaveScreenError(text);
+}
+
 /**
  * セーブしたときのマップを用意する。
  * 同じマップが読み込み済みならそのまま、default マップなら再取得し、
@@ -194,20 +200,20 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
       // 取得できない場合はダイアログへ回す
     }
   }
-  hud.showError(`このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`);
+  saveFlowMessage(`このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`);
   const file = await openHexmapPicker();
   if (!file) return false;
   try {
     const m = parseHexmap(JSON.parse(await file.text()) as unknown);
     if (fingerprintMap(m) !== data.mapFp) {
-      hud.showError(`選ばれたファイルは、このセーブのマップ「${data.mapName ?? '不明'}」とは異なるようです。読み込みを中止しました。`);
+      saveFlowMessage(`選ばれたファイルは、このセーブのマップ「${data.mapName ?? '不明'}」とは異なるようです。読み込みを中止しました。`);
       return false;
     }
     mapData = m;
     mapFileName = file.name;
     return true;
   } catch (e) {
-    hud.showError(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。読み込みを中止しました。`);
+    saveFlowMessage(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。読み込みを中止しました。`);
     return false;
   }
 }
@@ -230,7 +236,7 @@ async function startFromSave(data: SaveData): Promise<boolean> {
     applySave(game, data);
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
-    hud.showError(`セーブデータを読み込めませんでした: ${detail}`);
+    saveFlowMessage(`セーブデータを読み込めませんでした: ${detail}`);
     return false;
   }
   cmdSpeakers.ally = game.allySpeaker ?? game.settings.voiceSpeakerAlly;
