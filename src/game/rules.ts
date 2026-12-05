@@ -149,6 +149,26 @@ export function resupplyFromAdjacentSupply(g: Game, u: Unit): boolean {
   return false;
 }
 
+/** 補給ユニットが行動したら、隣接する全ての自軍ユニット(最大6)へ補給する。補給した数を返す */
+export function resupplyNeighborsOfSupply(g: Game, supplyUnit: Unit): number {
+  if (!g.settings.supply) return 0;
+  if (!g.defs[supplyUnit.kind].isSupply) return 0;
+  let count = 0;
+  for (const n of neighbors(supplyUnit)) {
+    const t = tileAt(g, n);
+    if (!t) continue;
+    const other = unitAt(g, t);
+    if (!other || other.side !== supplyUnit.side || other.hp <= 0) continue;
+    // 戦闘機は補給ユニットからも補給できない(空港でのみ補充・補給できる)
+    if (g.defs[other.kind].airportOnly) continue;
+    const before = JSON.stringify(other.ammo);
+    const beforeFuel = other.fuel;
+    refillAmmo(g, other);
+    if (JSON.stringify(other.ammo) !== before || other.fuel !== beforeFuel) count++;
+  }
+  return count;
+}
+
 /** 駒が移動できるマスと、その移動コスト。移動力と燃料の両方の範囲内。ZOC有効時は敵隣接ヘックスに入ったらそこで移動終了 */
 export function reachable(g: Game, u: Unit): Map<string, number> {
   const def = g.defs[u.kind];
@@ -265,6 +285,8 @@ export function moveUnit(g: Game, u: Unit, t: Tile, cost = 0): void {
   g.pendingMoveSfx = g.defs[u.kind].moveSfx;
   // 移動後: 補給ユニットに隣接していれば残弾回復
   resupplyFromAdjacentSupply(g, u);
+  // 移動後: 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する
+  resupplyNeighborsOfSupply(g, u);
   // 占領は移動しただけでは発生しない。行動を終えた時点(確定・攻撃後・ターン終了時)に tryCapture で判定する
 }
 
