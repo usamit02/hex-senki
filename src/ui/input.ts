@@ -1,5 +1,5 @@
 import { distance, key } from '../game/hex';
-import { attack, boardUnit, canBoard, cargoList, cargoOf, confirmUnit, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, undoMove } from '../game/rules';
+import { attack, boardUnit, canBoard, cargoList, cargoOf, confirmUnit, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, undoMove } from '../game/rules';
 import { income, linesAt, producibleHexKeys, tileAt, townAt, townIncome, unitAt } from '../game/state';
 import { TERRAINS } from '../game/terrain';
 import { getTheme } from '../game/themes';
@@ -89,6 +89,7 @@ export function handleHexClick({ getGame, refresh }: InputDeps, h: Cube): void {
 
   if (u && u.side === 'p' && !(u.moved && u.acted)) {
     resupplyFromAdjacentSupply(g, u); // 移動前: 補給ユニットに隣接していれば残弾回復
+    resupplyNeighborsOfSupply(g, u); // 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する
     g.selected = u;
     g.reach = u.moved ? null : reachable(g, u);
     g.message = `${g.defs[u.kind].name}を選択。移動先か攻撃対象をクリック。もう一度クリックすると行動を確定。`;

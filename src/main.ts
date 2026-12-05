@@ -9,7 +9,7 @@ import { showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
-import { canProduce, produce, reachable, resupplyFromAdjacentSupply, settleCaptures } from './game/rules';
+import { canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
@@ -861,7 +861,10 @@ const hud = createHud({
     g.selected = u;
     g.selectedHex = tileAt(g, u) ?? null;
     // 盤面クリックで選択したときと同じく、移動範囲を表示する(表示されないと次のクリックが行動確定になってしまう)
-    if (!u.moved && !u.acted) resupplyFromAdjacentSupply(g, u);
+    if (!u.moved && !u.acted) {
+      resupplyFromAdjacentSupply(g, u);
+      resupplyNeighborsOfSupply(g, u); // 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する
+    }
     g.reach = u.moved || u.acted ? null : reachable(g, u);
     renderer.focusOn(u);
     refresh();
