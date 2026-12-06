@@ -1,4 +1,4 @@
-import { distance, equals, key } from '../../hex';
+import { distance, equals, key, neighbors } from '../../hex';
 import {
   attack, canAttackTarget, cargoList, confirmUnit, moveUnit, pickWeapon, pickWeaponAfterMove,
   calcDamage, reachable,
@@ -41,6 +41,7 @@ import type { Ctx } from './planner';
 
 export interface TacticsDeps {
   isCombatKind(g: Game, kind: string): boolean;
+  isIndirectUnit(g: Game, kind: string): boolean;
   isOutOfAmmoCombat(g: Game, u: Unit): boolean;
   fuelSafeAfter(ctx: Ctx, u: Unit, dest: Tile, cost: number): boolean;
   blocksCapture(g: Game, side: Side, t: Tile): boolean;
@@ -281,11 +282,37 @@ function enemyBestAttack(g: Game, e: Unit, victim: Unit): { dmg: number; value: 
 }
 
 /**
+ * 間接射撃ユニットへの直接射撃の報復が、味方の連携で防がれ得るか。
+ * まだ行動していない味方戦闘ユニットが、そのユニットに隣接するヘックスへ
+ * 移動できれば、次ターンまでに味方 ZOC でカバーされる見込みとして、
+ * 直接射撃(射程2以下)の敵からの報復を数えない。間接射撃同士の撃ち合いは
+ * ZOC では防げないので対象外。脅威そのものを撃破で排除できる場合は、
+ * そもそも報復側に残らないため、ここでは扱わない
+ */
+function coverableByFriends(ctx: Ctx, deps: TacticsDeps, victim: Unit): boolean {
+  const { g, side } = ctx;
+  for (const f of liveUnits(g, side)) {
+    if (f === victim || f.hp <= 0 || f.acted || f.moved || f.carriedBy) continue;
+    if (!deps.isCombatKind(g, f.kind)) continue;
+    const reach = reachable(g, f);
+    for (const n of neighbors(victim)) if (reach.has(key(n))) return true;
+  }
+  return false;
+}
+
+function retaliationBlocked(ctx: Ctx, deps: TacticsDeps, e: Unit, victim: Unit): boolean {
+  if (!deps.isIndirectUnit(ctx.g, victim.kind)) return false;
+  const maxRange = Math.max(0, ...ctx.g.defs[e.kind].weapons.map((w) => w.range));
+  if (maxRange > 2) return false; // 間接射撃の報復は ZOC で防げない
+  return coverableByFriends(ctx, deps, victim);
+}
+
+/**
  * 生き残った敵が次ターンに交戦参加ユニットへ与える損失の合計。
  * 戦術エリアの外から到達できる敵も含める。各敵は最良の標的を1回だけ攻撃し、
  * 同じユニットへの過剰な撃破は数えない(仮想HPで管理する)。
  */
-function retaliationLoss(ctx: Ctx, participants: Unit[]): number {
+function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): number {
   const { g, foe } = ctx;
   if (participants.length === 0) return 0;
   const virtualHp = new Map<Unit, number>(participants.map((u) => [u, u.hp]));
@@ -297,6 +324,7 @@ function retaliationLoss(ctx: Ctx, participants: Unit[]): number {
     for (const v of participants) {
       if ((virtualHp.get(v) ?? 0) <= 0) continue;
       if (distance(e, v) > g.defs[e.kind].move + maxRange + 1) continue;
+      if (retaliationBlocked(ctx, deps, e, v)) continue; // 味方 ZOC でカバーされる見込み
       const r = enemyBestAttack(g, e, v);
       if (r.dmg <= 0) continue;
       const value = Math.min(r.dmg, virtualHp.get(v)!) * perHp(g, v.kind)
@@ -432,7 +460,7 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
     if (Date.now() - t0 > TIME_BUDGET_MS) break;
   }
   if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
-  loss += retaliationLoss(ctx, participants);
+  loss += retaliationLoss(ctx, deps, participants);
   // 踏み込みの判断は、戦力・経済力で優位な側ほどリスクを軽視する(性格の risk でも補正)。
   // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける
   const net = gain * commander.aggression - (loss * commander.defense) / (commander.risk * advantageFactor(ctx));
@@ -487,7 +515,7 @@ function findCandidates(ctx: Ctx, deps: TacticsDeps, engagedAt: Cube[]): Unit[] 
 // ---------- 孤立した敵への単独攻撃 ----------
 
 /** その敵が孤立しているか(標的以外に、次ターン dest 上の自軍へ攻撃できる敵がいない) */
-function isIsolatedTarget(ctx: Ctx, u: Unit, dest: Tile | null, target: Unit): boolean {
+function isIsolatedTarget(ctx: Ctx, deps: TacticsDeps, u: Unit, dest: Tile | null, target: Unit): boolean {
   const { g, foe } = ctx;
   const pos: Cube = dest ?? u;
   const savedPos = { x: u.x, y: u.y, z: u.z };
@@ -498,6 +526,7 @@ function isIsolatedTarget(ctx: Ctx, u: Unit, dest: Tile | null, target: Unit): b
     if (g.defs[e.kind].weapons.length === 0) continue;
     const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
     if (distance(e, u) > g.defs[e.kind].move + maxRange + 1) continue;
+    if (retaliationBlocked(ctx, deps, e, u)) continue; // 味方 ZOC でカバーされる見込み
     if (enemyBestAttack(g, e, u).dmg > 0) { isolated = false; break; }
   }
   u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
@@ -508,7 +537,7 @@ function isIsolatedTarget(ctx: Ctx, u: Unit, dest: Tile | null, target: Unit): b
  * dest にいる自軍ユニットが次ターンに受ける報復の総価値(全敵の最良攻撃。集中も考慮する)。
  * 標的が攻撃で受けるダメージは、呼び出し側が一時的に反映してから呼ぶこと
  */
-function fullRetaliation(ctx: Ctx, u: Unit, dest: Tile | null): number {
+function fullRetaliation(ctx: Ctx, deps: TacticsDeps, u: Unit, dest: Tile | null): number {
   const { g, foe } = ctx;
   const savedPos = { x: u.x, y: u.y, z: u.z };
   const pos: Cube = dest ?? u;
@@ -518,6 +547,7 @@ function fullRetaliation(ctx: Ctx, u: Unit, dest: Tile | null): number {
     if (e.carriedBy || e.hp <= 0 || g.defs[e.kind].weapons.length === 0) continue;
     const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
     if (distance(e, u) > g.defs[e.kind].move + maxRange + 1) continue;
+    if (retaliationBlocked(ctx, deps, e, u)) continue; // 味方 ZOC でカバーされる見込み
     const r = enemyBestAttack(g, e, u);
     if (r.dmg > 0) dmgs.push(r.dmg);
   }
@@ -549,7 +579,7 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
     let bestNet = 0;
     for (const opt of attackOptions(ctx, deps, u, foes)) {
       let net = -Infinity;
-      if (isIsolatedTarget(ctx, u, opt.dest, opt.target)) {
+      if (isIsolatedTarget(ctx, deps, u, opt.dest, opt.target)) {
         let loss = opt.counterLoss;
         if (opt.dmg < opt.target.hp) {
           // 生き残った標的自身による次ターンの報復(標的は移動して攻撃できる)
@@ -568,7 +598,7 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
       {
         const savedHp = opt.target.hp;
         opt.target.hp = savedHp - opt.dmg; // 撃破した標的は報復側から外れ、残った標的は弱体化する
-        const totalLoss = opt.counterLoss + fullRetaliation(ctx, u, opt.dest);
+        const totalLoss = opt.counterLoss + fullRetaliation(ctx, deps, u, opt.dest);
         opt.target.hp = savedHp;
         if (totalLoss <= perHp(g, u.kind) && opt.gain - totalLoss > 0) {
           net = Math.max(net, opt.gain - totalLoss);
