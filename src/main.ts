@@ -897,8 +897,22 @@ async function runDelegation(di: number): Promise<boolean> {
   return true;
 }
 
+/** 左右ペインの開閉に合わせて、盤面の表示範囲をペインの実幅ぶんずらす */
+function applyPaneInsets(): void {
+  const left = document.getElementById('pane-left');
+  const right = document.getElementById('pane-right');
+  renderer.setPaneInsets(
+    left?.classList.contains('open') ? left.clientWidth : 0,
+    right?.classList.contains('open') ? right.clientWidth : 0,
+  );
+}
+
 const hud = createHud({
-  onRightPaneToggle: (open) => renderer.setProducePulse(open),
+  onRightPaneToggle: (open) => {
+    renderer.setProducePulse(open);
+    applyPaneInsets();
+  },
+  onLeftPaneToggle: () => applyPaneInsets(),
   onProduce: (kind) => {
     const g = current();
     const t = g.selectedHex;

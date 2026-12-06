@@ -69,6 +69,8 @@ export interface Renderer {
   setCameraMoveHandler(cb: () => void): void;
   /** 生産可能ヘックスの点滅ハイライトの ON/OFF(右ペインの開閉に連動) */
   setProducePulse(on: boolean): void;
+  /** 左右ペインの開閉に合わせて表示範囲をずらす(ペインの実幅 px、閉じている側は 0) */
+  setPaneInsets(leftPx: number, rightPx: number): void;
   /** 指定ヘックスを画面中央に表示する(拡大縮小は変えない) */
   centerOnTile(at: Cube): void;
   /** 指定ヘックスが現在の表示範囲内にあるか */
@@ -125,7 +127,9 @@ export const boardBridge: {
   onCameraMove: (() => void) | null;
   /** 生産可能ヘックスの点滅ハイライトを表示するか(右ペイン連動) */
   producePulse: boolean;
-} = { game: null, cb: null, scene: null, onCameraMove: null, producePulse: false };
+  /** 左右ペインの実幅 px(表示範囲の連動用)。Scene 生成前でも保持できるよう橋に置く */
+  paneInsets: { left: number; right: number };
+} = { game: null, cb: null, scene: null, onCameraMove: null, producePulse: false, paneInsets: { left: 0, right: 0 } };
 
 class BoardScene extends Phaser.Scene {
   private gameRef: Game | null = null;
@@ -377,6 +381,32 @@ class BoardScene extends Phaser.Scene {
     );
   }
 
+  /** ペイン補正として現在効かせている表示範囲の移動量(ワールド座標 x) */
+  private paneShiftWorld = 0;
+
+  /**
+   * 左右ペインの開閉に合わせて表示範囲をずらす。右ペインが開いたら、その幅のぶん
+   * 表示範囲を右へ移して(盤面が左へ流れて)右端のヘックスがペインに隠れないようにする。
+   * 左ペインは逆。閉じたら、開くときに動かした量をそのまま戻す
+   */
+  setPaneInsets(leftPx: number, rightPx: number): void {
+    const cam = this.cameras.main;
+    // 先に表示範囲をずらしてから、カメラの移動範囲(マップ範囲)をペインのぶんだけ広げる。
+    // setBounds は現在位置を即座に範囲内へ丸めるため、範囲を先に戻すと、閉じるときの
+    // 戻し移動と二重に効いて視点が飛ぶ。広げるのは、端に寄せた視点でも範囲制限に
+    // 食われずずらせるようにするため(右端の首都が典型)
+    const target = (rightPx - leftPx) / cam.zoom;
+    const delta = target - this.paneShiftWorld;
+    if (delta !== 0) {
+      cam.scrollX += delta;
+      this.paneShiftWorld = target;
+    }
+    const b = this.realBounds;
+    if (b.w > 0) {
+      cam.setBounds(b.x - leftPx / cam.zoom, b.y, b.w + (leftPx + rightPx) / cam.zoom, b.h);
+    }
+  }
+
   /** 指定ヘックスを画面中央へ(ズームは変更しない) */
   centerOnTile(at: Cube): void {
     const { x, y } = toPixel(at, HEX_SIZE);
@@ -576,6 +606,9 @@ class BoardScene extends Phaser.Scene {
     const zoom = Math.min(cam.width / (b.w + 16), cam.height / (b.h + 16));
     cam.setZoom(Phaser.Math.Clamp(zoom, 0.05, 3.5));
     cam.centerOn(b.x + b.w / 2, b.y + b.h / 2);
+    // 全体表示で中央へ戻した後も、開いているペインぶんの表示範囲ずらしを効かせ直す
+    this.paneShiftWorld = 0;
+    this.setPaneInsets(boardBridge.paneInsets.left, boardBridge.paneInsets.right);
   }
 
   update(): void {
@@ -1081,6 +1114,10 @@ export function createRenderer(parent: HTMLElement): Renderer {
     },
     setProducePulse(on) {
       boardBridge.producePulse = on;
+    },
+    setPaneInsets(leftPx, rightPx) {
+      boardBridge.paneInsets = { left: leftPx, right: rightPx };
+      boardBridge.scene?.setPaneInsets(leftPx, rightPx);
     },
     centerOnTile(at) {
       boardBridge.scene?.centerOnTile(at);

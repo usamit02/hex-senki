@@ -20,6 +20,8 @@ export interface HudHandlers {
   onProduce(kind: string): void;
   /** 右ペイン(生産)の開閉が変わった(生産可能ヘックスの点滅連動用) */
   onRightPaneToggle?(open: boolean): void;
+  /** 左ペインの開閉が変わった(表示範囲の連動用) */
+  onLeftPaneToggle?(open: boolean): void;
   onEndTurn(): void;
   onNewGame(): void;
   onSave(): void;
@@ -118,13 +120,19 @@ export function createHud(handlers: HudHandlers): Hud {
       if (s2 !== except && !pinnedPanes.has(s2)) el(paneIds[s2]).classList.remove('open');
     });
   };
-  // 右ペインの開閉を main 側へ通知する(変化したときだけ)
+  // 左右ペインの開閉を main 側へ通知する(変化したときだけ)
   let lastRightOpen = false;
+  let lastLeftOpen = false;
   const notifyRightPane = (): void => {
     const open = el(paneIds.right).classList.contains('open');
     if (open !== lastRightOpen) {
       lastRightOpen = open;
       handlers.onRightPaneToggle?.(open);
+    }
+    const leftOpen = el(paneIds.left).classList.contains('open');
+    if (leftOpen !== lastLeftOpen) {
+      lastLeftOpen = leftOpen;
+      handlers.onLeftPaneToggle?.(leftOpen);
     }
   };
   const openPane = (side: PaneSide): void => {
