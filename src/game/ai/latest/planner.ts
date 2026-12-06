@@ -38,12 +38,19 @@ import type { Airport, Cube, Game, Side, Tile, Town, Unit } from '../../types';
  * 戦術判断は tactics.ts の連携交戦に移した: 突破口周辺に絞った多対多の実ダメージ比較で
  * 攻撃を決め、孤立した敵への単独攻撃も1対1の実数比較で行う(脅威ペナルティ0.22は廃止)。
  * 逐次実行(stream)は v29 と同じ。
+ * 戦略レイヤー(strategy.ts)が師団編成の上に立つ: 拡大期(占領レース)は歩兵+トラックの
+ * 組の割り当てを到着ターンと収支で最適化し、接触予測とリードタイムの先読みで
+ * 戦闘期への切り替えを決める。戦闘期は方面を敵クラスタの数まで絞って局地優位を作り、
+ * 生産を戦闘ユニットへ全振りする。護衛は優位なときだけ「念のため」を許し、
+ * 拮抗・不利では実脅威がある目標にだけ付ける。占領のダッシュ(搭乗→走行→降車を
+ * 同一ターンに行う)もプレイヤーと同じく使う。
  */
 
 import type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 export type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 import { planTactics } from './tactics';
 import type { TacticsDeps } from './tactics';
+import { assessStrategy, type StrategyAssessment } from './strategy';
 
 
 export const PERSONALITIES: Record<string, Personality> = {
@@ -106,7 +113,7 @@ function restore(g: Game, s: Snapshot): void {
 }
 
 // ---------- 戦略層 ----------
-interface Objective {
+export interface Objective {
   kind: 'capture' | 'defend';
   at: Cube;
   name: string;
@@ -475,9 +482,13 @@ function travelCost(g: Game, mover: Unit, to: Cube): number {
   return dist.get(key(goal)) ?? Infinity;
 }
 
-function buildDivisions(g: Game, side: Side, objectives: Objective[], commander: Personality, turn: number, scopeUnits?: Set<Unit>, occTargets?: Map<Unit, Objective>): Division[] {
+function buildDivisions(g: Game, side: Side, objectives: Objective[], commander: Personality, turn: number, scopeUnits?: Set<Unit>, occTargets?: Map<Unit, Objective>, strategy?: StrategyAssessment | null): Division[] {
   const stats = aiStats(g);
   const foe = foeOf(side);
+  // 戦況: 優位なときだけ「念のため」の護衛を許し、拮抗・不利では実脅威がある目標にだけ付ける
+  const ahead = strategy ? strategy.ahead : sidePowerTotal(g, side) > sidePowerTotal(g, foe);
+  // 戦闘期に戦力を配らない方面(戦略レイヤーが方面を絞った場合に対象外になった目標)
+  const unfundedObjectives = new Set<Objective>();
   const result: Division[] = [];
   const divByObjective = new Map<Objective, Division>();
   const mkDiv = (o: Objective, escort?: Unit): Division => {
@@ -561,11 +572,32 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
       const expected = liveUnits(g, foe).filter((e) => !e.carriedBy
         && (distance(e, obj.at) <= nearR || distance(e, obj.at) <= etaTurns * g.defs[e.kind].move));
       const share = totalValue > 0 ? Math.round(totalCombat * (obj.value / totalValue)) : 0;
-      const cap = Math.max(share, Math.min(totalCombat, expected.length + 1));
+      // 護衛の規模: 優位なときは従来どおり(価値シェアと予想敵+1)。
+      // 拮抗・不利なときは、武装した敵が実際に迫っている目標にだけ、その脅威+1を付ける
+      const armedThreat = expected.filter((e) => g.defs[e.kind].weapons.length > 0).length;
+      const cap = ahead
+        ? Math.max(share, Math.min(totalCombat, expected.length + 1))
+        : armedThreat > 0 ? Math.min(totalCombat, armedThreat + 1) : 0;
       parties.push({ leader, inf, div: mkDiv(obj, leader), expected, cap });
     }
     // 重要度の高い目標から順に、近いユニットを割り当てる
     parties.sort((a, b) => b.div.objective.value - a.div.objective.value);
+    // 戦闘期は方面を絞る: 価値の高い順に敵クラスタの数までだけ戦力を配り、
+    // 配る方面には近傍の敵クラスタ戦力の1.3倍を確保する(局地優位)。
+    // 配らない方面の歩兵は護衛なしで占領を続ける(積極占領そのものは止めない)
+    if (strategy && strategy.phase === 'combat') {
+      const k = Math.max(1, strategy.foeClusters);
+      parties.forEach((p, i) => {
+        if (i >= k) { p.cap = 0; unfundedObjectives.add(p.div.objective); }
+      });
+      const combatCosts = Object.keys(g.defs).filter((kind) => isCombatKind(g, kind)).map((kind) => g.defs[kind].cost).sort((a, b) => a - b);
+      const medCost = combatCosts.length ? combatCosts[Math.floor(combatCosts.length / 2)] : 0;
+      for (const p of parties.slice(0, k)) {
+        let near = 0;
+        for (const f of strategy.frontPower) if (distance(f.at, p.div.objective.at) <= stats.medGroundMove * 3) near += f.power;
+        if (near > 0 && medCost > 0) p.cap = Math.max(p.cap, Math.min(totalCombat, Math.ceil(1.3 * near / medCost)));
+      }
+    }
     for (const p of parties) {
       while (p.div.units.length < p.cap) {
         const u = takeNearest(p.leader);
@@ -576,6 +608,10 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
     // カウンター編成: 予想敵戦力に対して不足する種は、遠くても(他師団からでも)連れてくる。
     // それでも足りない分は deficits として生産に回す
     for (const p of parties) {
+      // 戦闘期に戦力を配らない方面と、実脅威の無い目標(拮抗・不利時)には不足を出さない
+      // (生産が細切れの護衛に吸われて主力が育たないのを防ぐ)
+      if (unfundedObjectives.has(p.div.objective)) continue;
+      if (!ahead && p.expected.every((e) => g.defs[e.kind].weapons.length === 0)) continue;
       const cats = new Map<string, number>();
       for (const e of p.expected) {
         const c = g.defs[e.kind].category;
@@ -609,11 +645,13 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
     }
   }
 
-  // 4) 残りは最寄りの護衛師団へ(上限なし)。護衛が無ければ town 基準の占領にフォールバック
+  // 4) 残りは最寄りの護衛師団へ(上限なし)。護衛が無ければ town 基準の占領にフォールバック。
+  // 戦闘期に方面を絞った場合は、戦力を配る方面にだけ集める(配らない方面へは付いていかない)
   for (const u of [...pool]) {
     pool.splice(pool.indexOf(u), 1);
-    if (parties.length > 0) {
-      const p = [...parties].sort((a, b) => distance(u, a.leader) - distance(u, b.leader))[0];
+    const hosts = parties.filter((p) => !unfundedObjectives.has(p.div.objective));
+    if (hosts.length > 0) {
+      const p = [...hosts].sort((a, b) => distance(u, a.leader) - distance(u, b.leader))[0];
       p.div.units.push(u);
       continue;
     }
@@ -742,6 +780,8 @@ export interface Ctx {
   scopeUnits: Set<Unit> | null;
   /** 目標ヘックスまでの実移動コスト表のキャッシュ(キー: 目標|ユニット種) */
   costCache: Map<string, Map<string, number>>;
+  /** 戦略レイヤー(strategy.ts)の判定。委任・固定目標のときは null */
+  strategy: StrategyAssessment | null;
 }
 
 /**
@@ -1107,39 +1147,46 @@ function actLoadedCarrier(ctx: Ctx, u: Unit): void {
   // 目標がどこであれ、隣に空いている占領目標があれば先に降ろす。
   // 「より価値の大きい都市」だけを見て隣の town を通り過ぎると、占領が何ターンも遅れる
   const cargoLethalAt = (at: Cube): boolean => threatAt(g, ctx.side, at, cargo.kind) >= cargo.hp;
-  for (const o of ctx.objectives) {
-    if (o.kind !== 'capture') continue;
-    const t = tileAt(g, o.at);
-    if (t && distance(u, t) === 1 && !unitAt(g, t)) {
-      // 降ろした先で歩兵が確実に全滅するなら、今いる場所の方がマシな限り降ろさない
-      if (cargoLethalAt(t) && !cargoLethalAt(u)) continue;
-      ctx.actions.push({ type: 'disembark', carrier: idxOf(g, u), hex: key(t) });
-      disembarkUnit(g, u, t);
-      return;
-    }
-  }
-  const obj = ctx.occTargets.get(cargo) ?? nearestCaptureObjective(ctx, cargo);
-  if (!obj) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); return; }
-  const townTile = tileAt(g, obj.at);
-  // 目標 town が隣で空いていれば降車(占領はターン終了時に確定する)
-  if (townTile && distance(u, townTile) === 1 && !unitAt(g, townTile)) {
-    if (!(cargoLethalAt(townTile) && !cargoLethalAt(u))) {
-      ctx.actions.push({ type: 'disembark', carrier: idxOf(g, u), hex: key(townTile) });
-      disembarkUnit(g, u, townTile);
-      return;
-    }
-  }
-  if (townTile && equals(u, townTile)) {
-    // 目標の真上にいる場合は隣の空きマスへ降ろす
-    for (const n of neighbors(u)) {
-      const t = tileAt(g, n);
-      if (t && !unitAt(g, t) && t.terrain !== 'fill') {
+  /** 降車できる状況なら降車して true。移動の前と後の両方で試す */
+  const tryDisembark = (): boolean => {
+    for (const o of ctx.objectives) {
+      if (o.kind !== 'capture') continue;
+      const t = tileAt(g, o.at);
+      if (t && distance(u, t) === 1 && !unitAt(g, t)) {
+        // 降ろした先で歩兵が確実に全滅するなら、今いる場所の方がマシな限り降ろさない
+        if (cargoLethalAt(t) && !cargoLethalAt(u)) continue;
         ctx.actions.push({ type: 'disembark', carrier: idxOf(g, u), hex: key(t) });
         disembarkUnit(g, u, t);
-        return;
+        return true;
       }
     }
-  }
+    const obj = ctx.occTargets.get(cargo) ?? nearestCaptureObjective(ctx, cargo);
+    if (!obj) return false;
+    const townTile = tileAt(g, obj.at);
+    // 目標 town が隣で空いていれば降車(占領はターン終了時に確定する)
+    if (townTile && distance(u, townTile) === 1 && !unitAt(g, townTile)) {
+      if (!(cargoLethalAt(townTile) && !cargoLethalAt(u))) {
+        ctx.actions.push({ type: 'disembark', carrier: idxOf(g, u), hex: key(townTile) });
+        disembarkUnit(g, u, townTile);
+        return true;
+      }
+    }
+    if (townTile && equals(u, townTile)) {
+      // 目標の真上にいる場合は隣の空きマスへ降ろす
+      for (const n of neighbors(u)) {
+        const t = tileAt(g, n);
+        if (t && !unitAt(g, t) && t.terrain !== 'fill') {
+          ctx.actions.push({ type: 'disembark', carrier: idxOf(g, u), hex: key(t) });
+          disembarkUnit(g, u, t);
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (tryDisembark()) return;
+  const obj = ctx.occTargets.get(cargo) ?? nearestCaptureObjective(ctx, cargo);
+  if (!obj) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); return; }
   if (!moveTowardPoint(ctx, u, obj.at, ctx.commander, true) && !moveTowardAnyObjective(ctx, u, ctx.commander, true)) {
     // どの目標へも近づけない(地形で孤立している等)なら、歩兵を降ろして徒歩に切り替える
     for (const n of neighbors(u)) {
@@ -1151,6 +1198,9 @@ function actLoadedCarrier(ctx: Ctx, u: Unit): void {
       }
     }
   }
+  // 移動した後にもう一度降車を試みる(プレイヤーが使う「走って隣接→そのターンのうちに
+  // 降ろす」手を再現する。これが無いと降車が常に翌ターンになり、占領が1ターン遅れる)
+  if (tryDisembark()) return;
   if (!u.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); }
 }
 
@@ -1171,12 +1221,46 @@ function boardCost(ctx: Ctx, inf: Unit, carrier: Unit): number | null {
   return boardCostOf(ctx.g, inf, carrier);
 }
 
-/** 輸送連携が必要な歩兵(占領目標が徒歩3ターン以内に無い歩兵) */
+/** 徒歩で目標へ着くまでのターン数(地形込みの移動コストから) */
+function walkTurnsTo(ctx: Ctx, inf: Unit, at: Cube): number {
+  const def = ctx.g.defs[inf.kind];
+  const cost = travelCost(ctx.g, inf, at);
+  return Number.isFinite(cost) ? Math.ceil(cost / Math.max(1, def.move)) : Infinity;
+}
+
+/**
+ * 輸送を使った場合の到着ターン数の見積もり(使える輸送ユニットの中で最良)。
+ * 合流(互いに近づく)→搭乗→輸送側が目標の隣まで走る、をターン単位で概算する
+ */
+function rideTurnsTo(ctx: Ctx, inf: Unit, at: Cube): number {
+  const { g, side } = ctx;
+  const infDef = g.defs[inf.kind];
+  let best = Infinity;
+  for (const c of liveUnits(g, side)) {
+    const cd = g.defs[c.kind];
+    if ((cd.transport ?? 0) <= 0 || c.hp <= 0) continue;
+    if (cargoList(g, c).length >= (cd.transport ?? 0)) continue;
+    if (ctx.scopeUnits && !ctx.scopeUnits.has(c)) continue;
+    const meet = inf.carriedBy === c ? 0 : Math.ceil(distance(inf, c) / Math.max(1, infDef.move + cd.move));
+    // 最後の1ヘックスは、隣接まで走った輸送側が目標の上へ降ろす分(走行距離に数えない)
+    const rideDist = Math.max(0, distance(inf, at) - meet * infDef.move - 1);
+    const eta = meet + Math.ceil(rideDist / Math.max(1, cd.move));
+    if (eta < best) best = eta;
+  }
+  return best;
+}
+
+/**
+ * 輸送連携が必要な歩兵(輸送を使えば徒歩より早く目標へ着ける歩兵)。
+ * 以前は「目標が移動力×3より遠い場合だけ」だったが、town 間隔が中距離のマップでは
+ * 大半の移動が徒歩になり占領レースで遅れるため、到着ターンの比較で判定する
+ */
 function needyInfantry(ctx: Ctx, inf: Unit): Objective | null {
   const obj = ctx.occTargets.get(inf) ?? nearestCaptureObjective(ctx, inf);
   if (!obj) return null;
-  const def = ctx.g.defs[inf.kind];
-  return distance(inf, obj.at) > def.move * 3 ? obj : null;
+  const walk = walkTurnsTo(ctx, inf, obj.at);
+  if (walk <= 1) return null;
+  return rideTurnsTo(ctx, inf, obj.at) < walk ? obj : null;
 }
 
 /** ヘリの例外連携の対象: トラックが近くにおらず、このヘリが拾いに行ける歩兵 */
@@ -1243,7 +1327,10 @@ function actOccupation(ctx: Ctx): void {
   const { g, side } = ctx;
   const inScope = (u: Unit): boolean => !ctx.scopeUnits || ctx.scopeUnits.has(u);
   const infantries = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy && !u.acted && inScope(u));
-  const trucks = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && g.defs[u.kind].weapons.length === 0 && !u.acted && inScope(u));
+  // 搭乗で「行動済み」になったトラックも、まだ移動していなければこのターンに走れる
+  // (行動済みは移動を禁じるフラグではなく、プレイヤーも搭乗→走行→降車を1ターンで行う)。
+  // 行動済みで除外すると、歩兵が乗ったターンのトラックが一切動かず占領が遅れる
+  const trucks = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && g.defs[u.kind].weapons.length === 0 && inScope(u));
 
   // 目標割り当ては師団編成時に済んでいる(護衛師団と共通)。無い場合だけここで割り当てる
   if (ctx.occTargets.size === 0) {
@@ -1305,8 +1392,9 @@ function actOccupation(ctx: Ctx): void {
   }
 
   for (const truck of trucks) {
-    if (truck.acted || truck.hp <= 0) continue;
+    if (truck.hp <= 0 || truck.moved) continue;
     if (cargoList(g, truck).length > 0) { actLoadedCarrier(ctx, truck); continue; }
+    if (truck.acted) continue; // 空で行動済みのものはやることが無い(搭乗で行動済みになった場合は積荷がある)
     // 空のトラックは、輸送が必要な歩兵を拾いに行く
     const target = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy && u.hp > 0 && inScope(u) && needyInfantry(ctx, u))
       .sort((a, b) => distance(truck, a) - distance(truck, b))[0];
@@ -1590,11 +1678,19 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // 歩兵の維持を最優先にする: 前線で歩兵が撃破されたまま補充されないと占領が止まる。
     // 維持数は「まだ占領していない拠点の数」から決める(序盤は多め、終盤は少なめ)
     const unownedCount = ctx.objectives.filter((o) => o.kind === 'capture').length;
-    const desiredInfantry = Math.max(2, Math.min(5, 2 + Math.ceil(unownedCount / 10)));
+    // 歩兵の維持数: 戦略レイヤーがある場合はフェーズで決める。拡大期は取れる town の数だけ
+    // (上限6)、戦闘期は補充用の2だけにして、生産を戦闘ユニットへ全振りする
+    const desiredInfantry = ctx.strategy
+      ? ctx.strategy.phase === 'expansion' ? Math.max(2, Math.min(6, ctx.strategy.viableTowns)) : 2
+      : Math.max(2, Math.min(5, 2 + Math.ceil(unownedCount / 10)));
     if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
-    // 占領部隊の相方: 歩兵がいるのに輸送(トラック)が1台も無いと、遠方の占領が進まない
+    // 占領部隊の相方(トラック): 拡大期はダッシュ計画に必要な台数まで(回収見込みの判定は
+    // 戦略レイヤー側で済んでいる)。戦闘期は新規に買わない(主力が薄くなるのを防ぐ)
     const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
-    if (truckKind && capturers.length > 0 && countOf(truckKind) < 2) prefs.push({ kind: truckKind, div: null });
+    const wantTrucks = ctx.strategy
+      ? ctx.strategy.phase === 'expansion' ? ctx.strategy.dashDemand : 0
+      : 2;
+    if (truckKind && capturers.length > 0 && countOf(truckKind) < wantTrucks) prefs.push({ kind: truckKind, div: null });
     const divs = [...divisions].sort((a, b) => b.deficits.length - a.deficits.length);
     for (const d of divs) for (const k of d.deficits) prefs.push({ kind: k, div: d });
     // 補給車の維持(予測型): 目標到着時点で燃料切れになる戦闘ユニットがいて道中で補給できない師団には、
@@ -1689,8 +1785,13 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
         value: 40, guard: 0, enemyCost: Infinity,
       }]
     : buildObjectives(g, side, commander);
+  const strategy = opts.fixedObjective ? null : assessStrategy(g, side, objectives, commander);
   const occTargets = opts.fixedObjective ? new Map<Unit, Objective>() : assignOccTargets(g, side, objectives, scopeUnits, commander);
-  const divisions = buildDivisions(g, side, objectives, commander, g.turn, scopeUnits ?? undefined, occTargets);
+  // 拡大期は、戦略レイヤーの最適化した割り当て(到着ターンと収支で決めた組)を優先する
+  if (strategy && strategy.phase === 'expansion') {
+    for (const [inf, o] of strategy.assignments) occTargets.set(inf, o);
+  }
+  const divisions = buildDivisions(g, side, objectives, commander, g.turn, scopeUnits ?? undefined, occTargets, strategy);
   const divOf = new Map<Unit, Division>();
   for (const d of divisions) for (const u of d.units) divOf.set(u, d);
   let seed = (opts.seed ?? 1) >>> 0;
@@ -1702,7 +1803,7 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
   };
   const ctx: Ctx = {
     g, side, foe: foeOf(side), commander, divisions, divOf, objectives,
-    actions: [], summary: [], rng, delegated: !!opts.delegated, occTargets, scopeUnits, costCache: new Map(),
+    actions: [], summary: [], rng, delegated: !!opts.delegated, occTargets, scopeUnits, costCache: new Map(), strategy,
   };
 
   // 生産は自ターンの最終フェーズで行う(移動・攻撃で損害が確定してから、
@@ -1777,7 +1878,7 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
   // 最終フェーズ: 生産。戦闘結果(損害・撃破)が確定した盤面で、不足種別を選び直す
   if (!g.over) {
     const freshObjectives = opts.fixedObjective ? objectives : buildObjectives(g, side, commander);
-    const freshDivisions = buildDivisions(g, side, freshObjectives, commander, g.turn, scopeUnits ?? undefined, occTargets);
+    const freshDivisions = buildDivisions(g, side, freshObjectives, commander, g.turn, scopeUnits ?? undefined, occTargets, strategy);
     planProduction(ctx, freshDivisions);
   }
   flush();
