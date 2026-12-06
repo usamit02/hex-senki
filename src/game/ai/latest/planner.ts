@@ -1,8 +1,8 @@
 import { distance, equals, key, neighbors } from '../../hex';
 import {
-  attack, boardUnit, canAttackTarget, canBoard, canProduce, cargoList, confirmUnit,
+  attack, boardUnit, calcDamage, canAttackTarget, canBoard, canProduce, cargoList, confirmUnit,
   disembarkUnit, hasLongRangeWeapon, moveCostOf, moveUnit,
-  produce, reachable,
+  pickWeapon, pickWeaponAfterMove, produce, reachable,
 } from '../../rules';
 import {
   airportAt, capitalOf, liveUnits, producibleHexKeys, tileAt, townAt, townIncome, unitAt,
@@ -176,6 +176,18 @@ function isCombatKind(g: Game, kind: string): boolean {
   if (!def || def.canCapture) return false;
   const avg = aiStats(g).avgWeaponPower;
   return def.weapons.some((w) => w.power > avg);
+}
+
+/**
+ * 間接射撃ユニット: 戦闘ユニットの定義に合致する武装(平均 power 超)の最小射程が2以上の種。
+ * 現行データでは自走砲(榴弾砲 2-4)と対空(対空ミサイル 2-5)が該当し、直接射撃しかできない
+ * 戦車・装甲車・戦闘機・ヘリ(すべて射程1)は含まない。役割は前線の後ろからの支援射撃なので、
+ * 移動には専用の位置取りルールを適用する(actCombatUnit と tactics の報復計算で使う)
+ */
+export function isIndirectUnit(g: Game, kind: string): boolean {
+  if (!isCombatKind(g, kind)) return false;
+  const avg = aiStats(g).avgWeaponPower;
+  return g.defs[kind].weapons.some((w) => w.power > avg && w.minRange >= 2);
 }
 
 /**
@@ -985,6 +997,77 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
     }
   }
 
+  // 間接射撃ユニット(自走砲・対空)の位置取り: 役割は前線の後ろからの支援射撃。
+  // 直接射撃の敵(接近しなければ撃てない敵)の到達圏(移動+射程)には入らず、
+  // 味方戦闘ユニットより前には出ず、射程の端で前線の前方をカバーする位置を取る。
+  // 敵の間接射撃は距離では防げないので、到達の脅威には数えない
+  const indirect = isIndirectUnit(g, u.kind);
+  const myMaxRange = Math.max(0, ...def.weapons.map((w) => w.range));
+  const friends = liveUnits(g, side).filter((f) => f !== u && !f.carriedBy && f.hp > 0 && isCombatKind(g, f.kind));
+  const directRangeVsMe = (e: Unit): number => Math.max(0, ...g.defs[e.kind].weapons
+    .filter((w) => w.range <= 2 && (w.vs?.[def.category] ?? 0) > 0).map((w) => w.range));
+  const directFoes = foes.filter((e) => directRangeVsMe(e) > 0);
+  // 到達判定は距離の概算ではなく敵の実到達範囲で行う: 味方前線の ZOC で足止めされる
+  // 敵は、射程圏内でも背後のヘックスには届かない(それが「前線の後ろ」の意味になる)
+  const foeReach = new Map<Unit, Map<string, number>>();
+  if (indirect) for (const e of directFoes) foeReach.set(e, reachable(g, e));
+  const exposedAt = (t: Cube): boolean => {
+    const saved = { x: u.x, y: u.y, z: u.z };
+    u.x = t.x; u.y = t.y; u.z = t.z;
+    let exposed = false;
+    for (const e of directFoes) {
+      const w0 = pickWeapon(g, e, u);
+      if (w0 && calcDamage(g, e, u, w0) > 0) { exposed = true; break; }
+      const reach = foeReach.get(e);
+      if (!reach) continue;
+      for (const [k] of reach) {
+        const tt = g.tiles.get(k);
+        if (!tt || equals(tt, e)) continue;
+        const w = pickWeaponAfterMove(g, e, u, distance(tt, u));
+        if (w && calcDamage(g, e, u, w) > 0) { exposed = true; break; }
+      }
+      if (exposed) break;
+    }
+    u.x = saved.x; u.y = saved.y; u.z = saved.z;
+    return exposed;
+  };
+  const nearestDirectFoe = (t: Cube): { e: Unit | null; d: number } => {
+    let e: Unit | null = null;
+    let d = Infinity;
+    for (const f of directFoes) { const dd = distance(t, f); if (dd < d) { d = dd; e = f; } }
+    return { e, d };
+  };
+  /** 前線の後ろにいるか(最寄りの直接射撃の敵に対して、味方戦闘ユニットの方が前にいる) */
+  const screenedAt = (t: Cube): boolean => {
+    const { e, d } = nearestDirectFoe(t);
+    if (!e) return true;
+    return friends.some((f) => distance(f, e) <= d);
+  };
+  const indirectOk = (t: Cube): boolean => !exposedAt(t) && screenedAt(t);
+  /** 射程の端(前線の1ヘックス前方まで届く位置)への加点 */
+  const bandBonus = (t: Cube): number => {
+    const { d } = nearestDirectFoe(t);
+    if (!Number.isFinite(d)) return 0;
+    if (d >= myMaxRange - 1 && d <= myMaxRange) return 3;
+    if (d <= myMaxRange) return 1.5;
+    return 0;
+  };
+  if (indirect) {
+    // 単独行動の禁止: 味方戦闘ユニットが近くにいなければ、目標へは進まず味方へ寄る
+    const nearestFriend = friends.reduce<Unit | null>((b, f) => (!b || distance(u, f) < distance(u, b) ? f : b), null);
+    if (nearestFriend && distance(u, nearestFriend) > stats.medGroundMove) {
+      moveTowardPoint(ctx, u, nearestFriend, personality, true);
+      if (!u.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); }
+      return;
+    }
+    // 既に良い位置(到達圏外・前線の後ろ・射程内)にいるなら動かない
+    if (directFoes.length > 0 && indirectOk(myTile) && nearestDirectFoe(myTile).d <= myMaxRange) {
+      ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) });
+      confirmUnit(g, u);
+      return;
+    }
+  }
+
   // 前進候補(師団目標へ。実移動コストの減少で評価する)
   // 占領目標の間近まで来ていて周囲に敵もいない場合、戦闘ユニットはその場で滞留せず、
   // 次の占領目標へ先行する(占領は歩兵の仕事。戦闘ユニットが小さな town の周りに張り付くのを防ぐ)
@@ -1019,9 +1102,12 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
       // 例外にしない(多少の損害は許容するが、全滅するマスに居座って拠点を明け渡すのは防ぐ)。
       // 攻撃位置として割に合うかどうかは、戦術フェーズが実ダメージの合計で判断する
       if (threatAt(g, side, t, u.kind) >= u.hp) continue;
+      // 間接射撃ユニットは、到達圏内や前線より前のマスには前進しない
+      if (indirect && !indirectOk(t)) continue;
       const c = costs.get(k);
       if (c === undefined) continue;
       let score = (curCost - c) * 2;
+      if (indirect) score += bandBonus(t);
       // 護衛師団は歩兵を待たず、目標 town の周辺に先行して陣取る(town 自体は歩兵のために空ける)
       if (escortObj) score += Math.max(0, escortR - distance(t, escortObj.at)) * 0.8;
       if (def.domain === 'ground') score += TERRAINS[t.terrain].defense * personality.defense;
@@ -1061,9 +1147,12 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
         if (!fuelSafeAfter(ctx, u, t, cost)) continue;
         if (blocksCapture(g, side, t)) continue;
         if (threatAt(g, side, t, u.kind) >= u.hp) continue; // 致命傷回避(前進と同じ物差し)
+        // 間接射撃ユニットの追撃も、到達圏内や前線より前には出ない(射程の端まで)
+        if (indirect && !indirectOk(t)) continue;
         const c = costs.get(k);
         if (c === undefined) continue;
         let score = (curCost - c) * 2 + 1.5;
+        if (indirect) score += bandBonus(t);
         if (score > bestScore) { bestScore = score; best = t; }
       }
       if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
@@ -1771,7 +1860,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
 type OrderMode = 'priority' | 'division' | 'division-rev';
 
 /** 戦術層(tactics.ts)へ渡すプランナー内部ヘルパー */
-const TACTICS_DEPS: TacticsDeps = { isCombatKind, isOutOfAmmoCombat, fuelSafeAfter, blocksCapture, moveTowardPoint, threatAt };
+const TACTICS_DEPS: TacticsDeps = { isCombatKind, isIndirectUnit, isOutOfAmmoCombat, fuelSafeAfter, blocksCapture, moveTowardPoint, threatAt };
 
 function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personality, mode: OrderMode): { actions: AiAction[]; summary: string[] } {
   const scopeUnits = opts.scopeIndices
