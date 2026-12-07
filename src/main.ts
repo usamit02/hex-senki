@@ -86,6 +86,15 @@ function refresh(): void {
     playCaptureSfx();
     g.pendingCapture = null;
   }
+  if (g.pendingCrashes.length > 0) {
+    // 墜落の爆発アニメーションとメッセージ(ターン開始時の航空処理が積んだもの)
+    for (const c of g.pendingCrashes) {
+      renderer.playExplosion(c.at);
+      playExplosionSfx();
+    }
+    g.message = g.pendingCrashes.map((c) => c.text).join(' ');
+    g.pendingCrashes = [];
+  }
   if (g.pendingMoveSfx) {
     playMoveSfx(g.pendingMoveSfx);
     g.pendingMoveSfx = null;

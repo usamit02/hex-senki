@@ -286,7 +286,9 @@ export interface Unit extends Cube {
   hp: number;
   /** 武装ごとの残弾(武装名 -> 残り)。無制限の武装は -1 */
   ammo: Record<string, number>;
-  /** 残り燃料。移動コスト分だけ減る。航空ユニットは 0 になると墜落する */
+  /** 残り燃料。移動コスト分だけ減り、マイナスにもなる。航空ユニットはターン開始時に
+   * 補給を受けてもマイナスのままだと墜落する。また航空ユニットは移動しなくても
+   * 毎ターン開始時に移動力の半分の燃料を消費する(滞空コスト) */
   fuel: number;
   /** 搭乗中の輸送ユニット(搭乗していなければ null)。搭乗中は盤面に表示されず、輸送側と運命を共にする */
   carriedBy: Unit | null;
@@ -334,6 +336,8 @@ export interface Game {
   pinnedInfo: string | null;
   /** 表示待ちの交戦演出(attack が積み、画面側が消費する) */
   pendingFx: BattleFx | null;
+  /** 表示待ちの墜落演出(ターン開始時の航空処理が積み、画面側が爆発とメッセージで消費する) */
+  pendingCrashes: { at: Cube; text: string }[];
   /** 表示待ちの移動効果音(moveUnit が積む) */
   pendingMoveSfx: string | null;
   /** 表示待ちの駆け足効果音(搭乗・降車時に boardUnit / disembarkUnit が積む) */

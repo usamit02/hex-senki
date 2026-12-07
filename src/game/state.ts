@@ -331,6 +331,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
     pendingCapture: null,
     pinnedInfo: null,
     pendingFx: null,
+    pendingCrashes: [],
     pendingMoveSfx: null,
     pendingRunSfx: false,
     fxSeq: 0,

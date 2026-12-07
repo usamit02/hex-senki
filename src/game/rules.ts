@@ -273,21 +273,48 @@ export function moveUnit(g: Game, u: Unit, t: Tile, cost = 0): void {
   // 搭乗中のユニットも一緒に移動する
   for (const c of cargoList(g, u)) setPos(c, t);
   if (g.settings.supply) {
-    u.fuel = Math.max(0, u.fuel - cost);
-    // 航空ユニットは燃料が尽きたら墜落する
-    if (u.fuel <= 0 && g.defs[u.kind].domain === 'air') {
-      u.hp = 0;
-      g.message = `${sideName(u.side)}の${g.defs[u.kind].name}は燃料切れで墜落した。`;
-    }
+    // 燃料はマイナスにもなる。墜落の判定は移動時ではなく次ターン開始時に行う
+    // (settleAirUnitsAtTurnStart)。補給できる場所で行動を終えれば墜落を免れる
+    u.fuel -= cost;
   }
   // 輸送ユニットが全滅したら搭乗中のユニットも全滅する
   if (u.hp <= 0) for (const c of cargoList(g, u)) c.hp = 0;
   g.pendingMoveSfx = g.defs[u.kind].moveSfx;
+
   // 移動後: 補給ユニットに隣接していれば残弾回復
   resupplyFromAdjacentSupply(g, u);
   // 移動後: 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する
   resupplyNeighborsOfSupply(g, u);
   // 占領は移動しただけでは発生しない。行動を終えた時点(確定・攻撃後・ターン終了時)に tryCapture で判定する
+}
+
+/**
+ * ターン開始時の航空ユニット処理(補給ON時のみ)。town・空港での補給
+ * (resupplyOnOwnedTowns)の後に呼ぶ前提で、次の順に行う:
+ * 1. 補給車に隣接していれば燃料・弾薬を補充する(空港限定の機種は対象外)
+ * 2. 燃料がマイナスのユニットは墜落する(搭載ユニットも道連れ)。
+ *    爆発アニメーションとメッセージは pendingCrashes 経由で画面側が行う
+ * 3. 滞空コストとして、移動していなくても移動力の半分(端数は切り上げ)の燃料を消費する
+ */
+export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
+  if (!g.settings.supply) return;
+  let crashed = false;
+  for (const u of liveUnits(g, side)) {
+    if (g.defs[u.kind].domain !== 'air') continue;
+    resupplyFromAdjacentSupply(g, u);
+    if (u.fuel < 0) {
+      g.pendingCrashes.push({ at: pos(u), text: `${sideName(u.side)}の${g.defs[u.kind].name}は燃料切れで墜落した。` });
+      u.hp = 0;
+      for (const c of cargoList(g, u)) c.hp = 0;
+      crashed = true;
+    }
+  }
+  if (crashed) checkGameOver(g);
+  // 滞空コストは生存したユニットだけが払う
+  for (const u of liveUnits(g, side)) {
+    if (g.defs[u.kind].domain !== 'air') continue;
+    u.fuel -= Math.ceil(g.defs[u.kind].move / 2);
+  }
 }
 
 /**
