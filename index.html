@@ -93,16 +93,16 @@
       <button id="bld">ロード</button>
       <button id="btn-spectate" type="button">CPU対CPU観戦</button>
       <button id="btn-spectate-stop" type="button" hidden>観戦停止</button>
-    </div>
-    <div class="bar" id="bgm-bar">
-      <span class="stat">BGM</span>
-      <button id="bgm-toggle" type="button">▶ 再生</button>
-      <button id="bgm-sel-p" type="button">自軍の曲を選ぶ</button>
-      <span class="stat" id="bgm-name-p">未設定</span>
-      <button id="bgm-sel-e" type="button">敵軍の曲を選ぶ</button>
-      <span class="stat" id="bgm-name-e">未設定</span>
-      <input id="bgm-file-p" type="file" accept=".mp4,video/mp4,audio/*" hidden>
-      <input id="bgm-file-e" type="file" accept=".mp4,video/mp4,audio/*" hidden>
+      <span id="bgm-group">
+        <span class="stat">BGM</span>
+        <button id="bgm-toggle" type="button">▶ 再生</button>
+        <button id="bgm-sel-p" type="button">自軍の曲を選ぶ</button>
+        <span class="stat" id="bgm-name-p">未設定</span>
+        <button id="bgm-sel-e" type="button">敵軍の曲を選ぶ</button>
+        <span class="stat" id="bgm-name-e">未設定</span>
+        <input id="bgm-file-p" type="file" accept=".mp4,video/mp4,audio/*" hidden>
+        <input id="bgm-file-e" type="file" accept=".mp4,video/mp4,audio/*" hidden>
+      </span>
     </div>
     <div id="ai-log" aria-label="作戦ログ"></div>
     <details>

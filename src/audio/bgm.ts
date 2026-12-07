@@ -47,6 +47,7 @@ export function bgmSetFile(side: BgmSide, file: File): void {
   const url = URL.createObjectURL(file);
   const audio = new Audio(url);
   audio.loop = true;
+  audio.volume = 0.5; // 他の音楽プレイヤーと比べて大きすぎたため半分に
   audio.preload = 'auto';
   tracks[side] = { url, name: file.name, audio };
   // 再生中にそのターンの曲を選びなおしたら、新しい曲へ切り替える
