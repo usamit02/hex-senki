@@ -1,4 +1,4 @@
-import { settleCaptures } from './rules';
+import { settleAirUnitsAtTurnStart, settleCaptures } from './rules';
 import { income, resupplyOnOwnedTowns } from './state';
 import type { Game } from './types';
 
@@ -7,6 +7,7 @@ export function beginCpuTurn(g: Game): void {
   if (g.turn > 1) g.gold.e += income(g, 'e');
   for (const u of g.units) if (u.side === 'e') u.moved = u.acted = false;
   resupplyOnOwnedTowns(g, 'e');
+  settleAirUnitsAtTurnStart(g, 'e');
 }
 
 /** 敵のターンを終え、プレイヤーのターンを始める */
@@ -18,6 +19,7 @@ export function finishEnemyTurn(g: Game): void {
   g.gold.p += income(g, 'p');
   for (const u of g.units) if (u.side === 'p') u.moved = u.acted = false;
   resupplyOnOwnedTowns(g, 'p');
+  settleAirUnitsAtTurnStart(g, 'p');
   g.busy = false;
   if (!g.over) g.message = 'あなたのターンです。';
 }

@@ -44,6 +44,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font-family:"Hiragino Sans","
 #produce-target{font-size:.85rem;margin-bottom:8px;min-height:1.4em}
 #msg{min-height:1.6em;margin-bottom:8px;font-size:.95rem}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+#bgm-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-left:auto}
 button{font:inherit;font-size:.9rem;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button:hover:not(:disabled){border-color:var(--ac)}
 button:focus-visible{outline:2px solid var(--ac);outline-offset:2px}

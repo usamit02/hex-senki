@@ -13,6 +13,25 @@ import { canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNei
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
+import { bgmSetPhase } from './audio/bgm';
+
+// ---------- BGM の場面切り替え ----------
+// 画面(設定・ロード)を開いている間は setting.mp3、閉じたら現在のターンの曲へ戻す。
+// CPUターン中に画面を開閉してもターンの曲が勝手に切り替わらないよう、
+// 「現在のターン」と「画面表示中」を分けて管理する
+let bgmSide: 'p' | 'e' = 'p';
+let bgmScreenOpen = false;
+function applyBgmPhase(): void {
+  bgmSetPhase(bgmScreenOpen ? 'setting' : bgmSide);
+}
+function setBgmSide(side: 'p' | 'e'): void {
+  bgmSide = side;
+  applyBgmPhase();
+}
+function setBgmScreen(open: boolean): void {
+  bgmScreenOpen = open;
+  applyBgmPhase();
+}
 import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferredInterrupt, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
@@ -86,6 +105,15 @@ function refresh(): void {
     playCaptureSfx();
     g.pendingCapture = null;
   }
+  if (g.pendingCrashes.length > 0) {
+    // 墜落の爆発アニメーションとメッセージ(ターン開始時の航空処理が積んだもの)
+    for (const c of g.pendingCrashes) {
+      renderer.playExplosion(c.at);
+      playExplosionSfx();
+    }
+    g.message = g.pendingCrashes.map((c) => c.text).join(' ');
+    g.pendingCrashes = [];
+  }
   if (g.pendingMoveSfx) {
     playMoveSfx(g.pendingMoveSfx);
     g.pendingMoveSfx = null;
@@ -129,6 +157,9 @@ function startGame(settings: GameSettings, fresh = false): boolean {
   hud.setup(game);
   hud.clearLog();
   stopSpeaking();
+  bgmSide = 'p';
+  bgmScreenOpen = false;
+  bgmSetPhase('p'); // ゲーム開始は自軍ターン(player.mp3)。画面表示もここで終わる
   // 音声ONのときは、開始時点で VOICEVOX へ接続できるか確認し、再生許可も得ておく
   cmdEnabled = settings.voice;
   if (game && game.allySpeaker === undefined) game.allySpeaker = settings.voiceSpeakerAlly;
@@ -315,7 +346,12 @@ function newGame(): void {
   // まず .hexmap を選ばせ(キャンセル時は default.hexmap)、それから設定画面を開く。
   // ゲーム進行中なら、設定カードの外側クリックでキャンセルして元のゲームへ戻れる
   pickHexmapThen(() => {
-    showSettingsScreen(lastSettings, (s) => startGame(s, true), () => game !== null);
+    setBgmScreen(true); // 設定画面の間は setting.mp3
+    showSettingsScreen(lastSettings, (s) => startGame(s, true), () => {
+      if (game === null) return false;
+      setBgmScreen(false); // キャンセルして元のゲームへ戻る
+      return true;
+    });
   });
 }
 
@@ -662,6 +698,7 @@ function centerOnCapital(side: 'p' | 'e'): void {
 function endTurn(): void {
   const g = current();
   if (g.over || g.busy) return;
+  hud.closePane('right'); // 自ターン終了で生産ペインは自動で隠す(ピン留め中は除く)
   // 行動を終えた歩兵の占領を確定する(未確定のままターン終了した場合)
   settleCaptures(g, 'p');
   for (const u of g.units) if (u.side === 'p') { u.moved = true; u.acted = true; }
@@ -670,6 +707,7 @@ function endTurn(): void {
   g.reach = null;
   g.busy = true;
   beginCpuTurn(g);
+  setBgmSide('e'); // BGM を CPU ターン用(cpu.mp3)に切り替える
   playTurnSfx('e'); // ターン切り替えのラッパ(CPUターンは重い下降調)
   g.message = '敵のターン…';
   refresh();
@@ -695,6 +733,7 @@ function endTurn(): void {
       return;
     }
     finishEnemyTurn(g);
+    setBgmSide('p'); // BGM を自軍ターン用(player.mp3)に戻す
     playTurnSfx('p'); // プレイヤーターンは明るい上昇調
     refresh();
     // プレイヤーのターン開始: 自軍首都を画面中央に表示する
@@ -745,6 +784,7 @@ async function runSpectateLoop(): Promise<void> {
       refresh();
       if (g.over || !spectating) break;
       beginCpuTurn(g);
+      setBgmSide('e');
       playTurnSfx('e');
       centerOnCapital('e'); // ターンが入れ替わった時点で即座に敵首都へ移動する(思考を待たない)
       g.message = `観戦中: 後手の第${g.turn}ターン(上限${turnCap}ターン)…`;
@@ -752,6 +792,7 @@ async function runSpectateLoop(): Promise<void> {
       narrateSituation(g);
       await requestPlan(g, { side: 'e', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiE ?? 'latest' }, 'enemy', { side: 'e', follow: true, cancelled: () => !spectating });
       finishEnemyTurn(g);
+      setBgmSide('p');
       centerOnCapital('p'); // プレイヤーのターンになった時点で即座に自首都へ移動する
       refresh();
     }
@@ -897,8 +938,28 @@ async function runDelegation(di: number): Promise<boolean> {
   return true;
 }
 
+/** 左右ペインの開閉に合わせて、盤面の表示範囲をペインの実幅ぶんずらす */
+function applyPaneInsets(): void {
+  const left = document.getElementById('pane-left');
+  const right = document.getElementById('pane-right');
+  renderer.setPaneInsets(
+    left?.classList.contains('open') ? left.clientWidth : 0,
+    right?.classList.contains('open') ? right.clientWidth : 0,
+  );
+}
+
 const hud = createHud({
-  onRightPaneToggle: (open) => renderer.setProducePulse(open),
+  onRightPaneToggle: (open) => {
+    renderer.setProducePulse(open);
+    if (open) {
+      // 生産しやすいよう、自軍首都を表示範囲の中心へ寄せる(自ターン中のみ)。
+      // この後に applyPaneInsets がペイン幅ぶんずらすので、首都はペインに隠れない位置に来る
+      const g = game;
+      if (g && !g.over && !g.busy) centerOnCapital('p');
+    }
+    applyPaneInsets();
+  },
+  onLeftPaneToggle: () => applyPaneInsets(),
   onProduce: (kind) => {
     const g = current();
     const t = g.selectedHex;
@@ -924,11 +985,12 @@ const hud = createHud({
       hud.showError('セーブデータがありません。');
       return;
     }
+    setBgmScreen(true); // ロード画面の間は setting.mp3
     showSaveScreen(entries, {
       onLoad: (i) => startFromSave(entries[i].data),
       onDelete: (i) => deleteSave(i),
       onNewGame: () => newGame(),
-      onClose: () => undefined,
+      onClose: () => setBgmScreen(false),
     });
   },
   onFitView: () => renderer.fitView(),

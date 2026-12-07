@@ -1349,6 +1349,21 @@ function needyInfantry(ctx: Ctx, inf: Unit): Objective | null {
   if (!obj) return null;
   const walk = walkTurnsTo(ctx, inf, obj.at);
   if (walk <= 1) return null;
+  // 今ターン搭乗できる輸送手段がある場合、搭乗と走行は同じターンにできるので、
+  // その輸送手段が town へ運び入れるターン数と徒歩を比べる。
+  // (rideTurnsTo は合流を別ターンと数えるため、歩兵の移動範囲内にトラックが
+  // ある近距離のケースで連携を取りこぼしていた)
+  for (const c of liveUnits(ctx.g, ctx.side)) {
+    const cd = ctx.g.defs[c.kind];
+    if ((cd.transport ?? 0) <= 0 || c.hp <= 0) continue;
+    if (cargoList(ctx.g, c).length >= (cd.transport ?? 0)) continue;
+    if (ctx.scopeUnits && !ctx.scopeUnits.has(c)) continue;
+    if (boardCost(ctx, inf, c) === null) continue;
+    const cost = travelCost(ctx.g, c, obj.at);
+    if (!Number.isFinite(cost)) continue;
+    const dash = Math.max(1, Math.ceil(cost / Math.max(1, cd.move)));
+    if (dash < walk) return obj;
+  }
   return rideTurnsTo(ctx, inf, obj.at) < walk ? obj : null;
 }
 
@@ -1807,7 +1822,19 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       // 需要上限つき: 対空カウンターは敵航空の半数ぶんまでしか作らない
       if (ck && countOf(ck) < Math.ceil(foeAir.length / 2)) prefs.push({ kind: ck, div: null });
     }
-    for (const k of [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost)) {
+    // 汎用生産: 敵に航空ユニットがいない間は、対空専任の種(航空カテゴリへの
+    // カウンター種)を最後尾に回す。序盤に対空ミサイルへ資金を割くと、敵主力への
+    // 対抗生産が遅れて致命傷になる。他の種が上限・資金で尽きた後(経済や戦力に
+    // 余裕がある場合)にだけ生産される。敵航空が現れれば通常順に戻り、
+    // 対空カウンター枠(上で追加済み)と合わせて即応する
+    const airCats = [...new Set(Object.values(g.defs).filter((d) => d.domain === 'air').map((d) => d.category))];
+    const antiAirKinds = new Set(airCats.map((c) => counterKindFor(g, c)).filter((k): k is string => !!k));
+    const generic = [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost);
+    if (foeAir.length === 0 && antiAirKinds.size > 0) {
+      // 安定ソートで対空専任だけを後ろへ(同グループ内の順序は保つ)
+      generic.sort((a, b) => (antiAirKinds.has(a) ? 1 : 0) - (antiAirKinds.has(b) ? 1 : 0));
+    }
+    for (const k of generic) {
       prefs.push({ kind: k, div: null });
     }
     // 空港タイプの種(戦闘機など)は、資金不足または維持上限に達している場合、
@@ -1977,6 +2004,10 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
 /** 最終プランを実エンジンで1手ずつ再検証しながら実行する。検証に失敗した手は飛ばす */
 export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[] {
   const applied: AiAction[] = [];
+  // この実行中に搭乗を受けた輸送ユニットは、行動済みでもまだ移動していなければ走行できる
+  // (搭乗で輸送側が行動済みになるのは表示上の扱いで、プレイヤーも搭乗→走行→降車を
+  // 1ターンで行える)。これを落とすと、積んだトラックがその場に止まり占領が1ターン遅れる
+  const boardedCarriers = new Set<number>();
   for (const a of actions) {
     if (g.over) break;
     if (a.type === 'produce') {
@@ -1985,7 +2016,8 @@ export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[
     } else if (a.type === 'move') {
       const u = g.units[a.unit];
       const t = g.tiles.get(a.hex);
-      if (!u || !t || u.hp <= 0 || u.acted || u.carriedBy) continue;
+      if (!u || !t || u.hp <= 0 || u.carriedBy) continue;
+      if (u.acted && !(boardedCarriers.has(a.unit) && !u.moved)) continue;
       const reach = reachable(g, u);
       const cost = reach.get(a.hex);
       if (cost === undefined) continue;
@@ -2005,6 +2037,7 @@ export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[
       const cost = boardCostOf(g, inf, carrier);
       if (cost === null) continue;
       boardUnit(g, inf, carrier, cost);
+      boardedCarriers.add(a.carrier);
       applied.push(a);
     } else if (a.type === 'disembark') {
       const carrier = g.units[a.carrier];
