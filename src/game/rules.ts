@@ -276,6 +276,8 @@ export function moveUnit(g: Game, u: Unit, t: Tile, cost = 0): void {
     // 燃料はマイナスにもなる。墜落の判定は移動時ではなく次ターン開始時に行う
     // (settleAirUnitsAtTurnStart)。補給できる場所で行動を終えれば墜落を免れる
     u.fuel -= cost;
+    // 航空は移動で使った燃料を記録し、滞空コストはその差額だけを引く(二重に引かない)
+    if (g.defs[u.kind].domain === 'air') u.airSpent = (u.airSpent ?? 0) + cost;
   }
   // 輸送ユニットが全滅したら搭乗中のユニットも全滅する
   if (u.hp <= 0) for (const c of cargoList(g, u)) c.hp = 0;
@@ -294,7 +296,8 @@ export function moveUnit(g: Game, u: Unit, t: Tile, cost = 0): void {
  * 1. 補給車に隣接していれば燃料・弾薬を補充する(空港限定の機種は対象外)
  * 2. 燃料がマイナスのユニットは墜落する(搭載ユニットも道連れ)。
  *    爆発アニメーションとメッセージは pendingCrashes 経由で画面側が行う
- * 3. 滞空コストとして、移動していなくても移動力の半分(端数は切り上げ)の燃料を消費する
+ * 3. 滞空コストとして、1ターンの燃料消費が少なくとも移動力の半分(端数は切り上げ)に
+ *    なるよう差額を消費する。半分以上移動した場合は追加消費なし(移動分と二重に引かない)
  */
 export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
   if (!g.settings.supply) return;
@@ -310,10 +313,12 @@ export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
     }
   }
   if (crashed) checkGameOver(g);
-  // 滞空コストは生存したユニットだけが払う
+  // 滞空コストは生存したユニットだけが払う。前ターンに移動で使った分は差し引く
   for (const u of liveUnits(g, side)) {
     if (g.defs[u.kind].domain !== 'air') continue;
-    u.fuel -= Math.ceil(g.defs[u.kind].move / 2);
+    const due = Math.ceil(g.defs[u.kind].move / 2);
+    u.fuel -= Math.max(0, due - (u.airSpent ?? 0));
+    u.airSpent = 0;
   }
 }
 
