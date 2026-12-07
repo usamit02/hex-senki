@@ -72,6 +72,8 @@ export interface Hud {
   showBattlePopup(html: string): void;
   /** 指定したペインを開く(他は閉じる) */
   openPane(side: PaneSide): void;
+  /** 指定したペインを閉じる(ピン留め中は閉じない) */
+  closePane(side: PaneSide): void;
   /** ミニマップ全体図を描き直す(地形・town・ユニット・表示範囲の赤枠) */
   drawMinimap(g: Game, viewport: { x: number; y: number; w: number; h: number } | null, world: { x: number; y: number; w: number; h: number }): void;
   /** 字幕ログへ1行追加する */
@@ -138,6 +140,10 @@ export function createHud(handlers: HudHandlers): Hud {
   const openPane = (side: PaneSide): void => {
     closeOthers(side);
     el(paneIds[side]).classList.add('open');
+    notifyRightPane();
+  };
+  const closePane = (side: PaneSide): void => {
+    if (!pinnedPanes.has(side)) el(paneIds[side]).classList.remove('open');
     notifyRightPane();
   };
   const tabs: Array<[string, PaneSide]> = [
@@ -558,6 +564,7 @@ export function createHud(handlers: HudHandlers): Hud {
       return true;
     },
     openPane,
+    closePane,
     drawMinimap(g, viewport, world) {
       // 盤面と同じピクセル座標系(toPixel と実ヘックスのピクセル範囲)で描く。
       // 以前は (col,row) の正方格子で描いていたため、ヘックス配置(列ピッチ1.5・

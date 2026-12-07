@@ -662,6 +662,7 @@ function centerOnCapital(side: 'p' | 'e'): void {
 function endTurn(): void {
   const g = current();
   if (g.over || g.busy) return;
+  hud.closePane('right'); // 自ターン終了で生産ペインは自動で隠す(ピン留め中は除く)
   // 行動を終えた歩兵の占領を確定する(未確定のままターン終了した場合)
   settleCaptures(g, 'p');
   for (const u of g.units) if (u.side === 'p') { u.moved = true; u.acted = true; }
@@ -910,6 +911,12 @@ function applyPaneInsets(): void {
 const hud = createHud({
   onRightPaneToggle: (open) => {
     renderer.setProducePulse(open);
+    if (open) {
+      // 生産しやすいよう、自軍首都を表示範囲の中心へ寄せる(自ターン中のみ)。
+      // この後に applyPaneInsets がペイン幅ぶんずらすので、首都はペインに隠れない位置に来る
+      const g = game;
+      if (g && !g.over && !g.busy) centerOnCapital('p');
+    }
     applyPaneInsets();
   },
   onLeftPaneToggle: () => applyPaneInsets(),
