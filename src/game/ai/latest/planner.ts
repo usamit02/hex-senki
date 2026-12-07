@@ -1349,6 +1349,21 @@ function needyInfantry(ctx: Ctx, inf: Unit): Objective | null {
   if (!obj) return null;
   const walk = walkTurnsTo(ctx, inf, obj.at);
   if (walk <= 1) return null;
+  // 今ターン搭乗できる輸送手段がある場合、搭乗と走行は同じターンにできるので、
+  // その輸送手段が town へ運び入れるターン数と徒歩を比べる。
+  // (rideTurnsTo は合流を別ターンと数えるため、歩兵の移動範囲内にトラックが
+  // ある近距離のケースで連携を取りこぼしていた)
+  for (const c of liveUnits(ctx.g, ctx.side)) {
+    const cd = ctx.g.defs[c.kind];
+    if ((cd.transport ?? 0) <= 0 || c.hp <= 0) continue;
+    if (cargoList(ctx.g, c).length >= (cd.transport ?? 0)) continue;
+    if (ctx.scopeUnits && !ctx.scopeUnits.has(c)) continue;
+    if (boardCost(ctx, inf, c) === null) continue;
+    const cost = travelCost(ctx.g, c, obj.at);
+    if (!Number.isFinite(cost)) continue;
+    const dash = Math.max(1, Math.ceil(cost / Math.max(1, cd.move)));
+    if (dash < walk) return obj;
+  }
   return rideTurnsTo(ctx, inf, obj.at) < walk ? obj : null;
 }
 
@@ -1977,6 +1992,10 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
 /** 最終プランを実エンジンで1手ずつ再検証しながら実行する。検証に失敗した手は飛ばす */
 export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[] {
   const applied: AiAction[] = [];
+  // この実行中に搭乗を受けた輸送ユニットは、行動済みでもまだ移動していなければ走行できる
+  // (搭乗で輸送側が行動済みになるのは表示上の扱いで、プレイヤーも搭乗→走行→降車を
+  // 1ターンで行える)。これを落とすと、積んだトラックがその場に止まり占領が1ターン遅れる
+  const boardedCarriers = new Set<number>();
   for (const a of actions) {
     if (g.over) break;
     if (a.type === 'produce') {
@@ -1985,7 +2004,8 @@ export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[
     } else if (a.type === 'move') {
       const u = g.units[a.unit];
       const t = g.tiles.get(a.hex);
-      if (!u || !t || u.hp <= 0 || u.acted || u.carriedBy) continue;
+      if (!u || !t || u.hp <= 0 || u.carriedBy) continue;
+      if (u.acted && !(boardedCarriers.has(a.unit) && !u.moved)) continue;
       const reach = reachable(g, u);
       const cost = reach.get(a.hex);
       if (cost === undefined) continue;
@@ -2005,6 +2025,7 @@ export function executePlan(g: Game, side: Side, actions: AiAction[]): AiAction[
       const cost = boardCostOf(g, inf, carrier);
       if (cost === null) continue;
       boardUnit(g, inf, carrier, cost);
+      boardedCarriers.add(a.carrier);
       applied.push(a);
     } else if (a.type === 'disembark') {
       const carrier = g.units[a.carrier];
