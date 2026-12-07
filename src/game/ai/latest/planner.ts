@@ -1822,7 +1822,19 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       // 需要上限つき: 対空カウンターは敵航空の半数ぶんまでしか作らない
       if (ck && countOf(ck) < Math.ceil(foeAir.length / 2)) prefs.push({ kind: ck, div: null });
     }
-    for (const k of [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost)) {
+    // 汎用生産: 敵に航空ユニットがいない間は、対空専任の種(航空カテゴリへの
+    // カウンター種)を最後尾に回す。序盤に対空ミサイルへ資金を割くと、敵主力への
+    // 対抗生産が遅れて致命傷になる。他の種が上限・資金で尽きた後(経済や戦力に
+    // 余裕がある場合)にだけ生産される。敵航空が現れれば通常順に戻り、
+    // 対空カウンター枠(上で追加済み)と合わせて即応する
+    const airCats = [...new Set(Object.values(g.defs).filter((d) => d.domain === 'air').map((d) => d.category))];
+    const antiAirKinds = new Set(airCats.map((c) => counterKindFor(g, c)).filter((k): k is string => !!k));
+    const generic = [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost);
+    if (foeAir.length === 0 && antiAirKinds.size > 0) {
+      // 安定ソートで対空専任だけを後ろへ(同グループ内の順序は保つ)
+      generic.sort((a, b) => (antiAirKinds.has(a) ? 1 : 0) - (antiAirKinds.has(b) ? 1 : 0));
+    }
+    for (const k of generic) {
       prefs.push({ kind: k, div: null });
     }
     // 空港タイプの種(戦闘機など)は、資金不足または維持上限に達している場合、
