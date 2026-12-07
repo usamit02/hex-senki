@@ -8,6 +8,7 @@ import { normalizeModel } from '../view/render3d';
 import { getTheme } from '../game/themes';
 import type { Game, Unit } from '../game/types';
 import { FALLBACK_SPEAKERS, fetchSpeakers } from '../audio/voicevox';
+import { bgmPlay, bgmSetFile, bgmState, bgmStop, onBgmChange, type BgmSide } from '../audio/bgm';
 
 /** 生産ボタンのコスト表示用コイン */
 const COIN_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.6" fill="#f7c948" stroke="#a86e00" stroke-width="1.6"/><circle cx="10" cy="10" r="5.2" fill="none" stroke="#a86e00" stroke-width="1.3"/></svg>';
@@ -113,6 +114,27 @@ export function createHud(handlers: HudHandlers): Hud {
   el('bsv').onclick = () => handlers.onSave();
   el('bld').onclick = () => handlers.onLoad();
   fitView.onclick = handlers.onFitView;
+
+  // BGM(下ペイン): 再生/停止の切り替えと、自軍・敵軍それぞれの曲の選択
+  const bgmToggle = el<HTMLButtonElement>('bgm-toggle');
+  const refreshBgm = (): void => {
+    const st = bgmState();
+    bgmToggle.textContent = st.enabled ? '⏸ 停止' : '▶ 再生';
+    el('bgm-name-p').textContent = st.names.p ?? '未設定';
+    el('bgm-name-e').textContent = st.names.e ?? '未設定';
+  };
+  bgmToggle.onclick = () => { if (bgmState().enabled) bgmStop(); else bgmPlay(); };
+  for (const side of ['p', 'e'] as BgmSide[]) {
+    const input = el<HTMLInputElement>(`bgm-file-${side}`);
+    el<HTMLButtonElement>(`bgm-sel-${side}`).onclick = () => input.click();
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (f) bgmSetFile(side, f);
+      input.value = ''; // 同じファイルの選びなおしでも change が発火するように
+    };
+  }
+  onBgmChange(refreshBgm);
+  refreshBgm();
 
   const paneIds: Record<PaneSide, string> = { left: 'pane-left', right: 'pane-right', bottom: 'pane-bottom', top: 'pane-top' };
   // ピン留め(出しっぱなし)中のペインは、他のペインを開いても閉じない

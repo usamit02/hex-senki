@@ -13,6 +13,7 @@ import { canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNei
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
+import { bgmSetTurn } from './audio/bgm';
 import { checkVoicevox, dropQueuedPrio, dropStaleQueue, releaseDeferredInterrupt, setSpeechListener, setVoiceErrorHandler, speak, speakDeferred, stopSpeaking, unlockAudio, type SpeechChannel, type SpeechPriority } from './audio/voicevox';
 import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
@@ -138,6 +139,7 @@ function startGame(settings: GameSettings, fresh = false): boolean {
   hud.setup(game);
   hud.clearLog();
   stopSpeaking();
+  bgmSetTurn('p'); // ゲーム開始は自軍ターン。BGM は再生中なら自軍の曲に合わせる(未開始なら鳴らさない)
   // 音声ONのときは、開始時点で VOICEVOX へ接続できるか確認し、再生許可も得ておく
   cmdEnabled = settings.voice;
   if (game && game.allySpeaker === undefined) game.allySpeaker = settings.voiceSpeakerAlly;
@@ -680,6 +682,7 @@ function endTurn(): void {
   g.reach = null;
   g.busy = true;
   beginCpuTurn(g);
+  bgmSetTurn('e'); // BGM を CPU ターン用に切り替える(再生中のみ)
   playTurnSfx('e'); // ターン切り替えのラッパ(CPUターンは重い下降調)
   g.message = '敵のターン…';
   refresh();
@@ -705,6 +708,7 @@ function endTurn(): void {
       return;
     }
     finishEnemyTurn(g);
+    bgmSetTurn('p'); // BGM を自軍ターン用に戻す(再生中のみ)
     playTurnSfx('p'); // プレイヤーターンは明るい上昇調
     refresh();
     // プレイヤーのターン開始: 自軍首都を画面中央に表示する
@@ -755,6 +759,7 @@ async function runSpectateLoop(): Promise<void> {
       refresh();
       if (g.over || !spectating) break;
       beginCpuTurn(g);
+      bgmSetTurn('e');
       playTurnSfx('e');
       centerOnCapital('e'); // ターンが入れ替わった時点で即座に敵首都へ移動する(思考を待たない)
       g.message = `観戦中: 後手の第${g.turn}ターン(上限${turnCap}ターン)…`;
@@ -762,6 +767,7 @@ async function runSpectateLoop(): Promise<void> {
       narrateSituation(g);
       await requestPlan(g, { side: 'e', budgetMs, personality: g.settings.aiPersonality, ai: g.settings.aiE ?? 'latest' }, 'enemy', { side: 'e', follow: true, cancelled: () => !spectating });
       finishEnemyTurn(g);
+      bgmSetTurn('p');
       centerOnCapital('p'); // プレイヤーのターンになった時点で即座に自首都へ移動する
       refresh();
     }
