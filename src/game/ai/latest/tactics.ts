@@ -351,9 +351,9 @@ function retaliationBlocked(ctx: Ctx, deps: TacticsDeps, e: Unit, victim: Unit):
  * 戦術エリアの外から到達できる敵も含める。各敵は最良の標的を1回だけ攻撃し、
  * 同じユニットへの過剰な撃破は数えない(仮想HPで管理する)。
  */
-function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): number {
+function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): { total: number; killPart: number } {
   const { g, foe } = ctx;
-  if (participants.length === 0) return 0;
+  if (participants.length === 0) return { total: 0, killPart: 0 };
   const virtualHp = new Map<Unit, number>(participants.map((u) => [u, u.hp]));
   const plays: Array<{ value: number; victim: Unit; dmg: number }> = [];
   for (const e of liveUnits(g, foe)) {
@@ -374,13 +374,17 @@ function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): num
   }
   plays.sort((a, b) => b.value - a.value);
   let loss = 0;
+  let killPart = 0;
   for (const p of plays) {
     const hp = virtualHp.get(p.victim) ?? 0;
     if (hp <= 0) continue;
-    loss += Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
+    const v = Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
+    loss += v;
+    // 撃破されるユニットの喪失分は、優位による損失割り引きの対象から外すために分離する
+    if (p.dmg >= hp) killPart += v;
     virtualHp.set(p.victim, Math.max(0, hp - p.dmg));
   }
-  return loss;
+  return { total: loss, killPart };
 }
 
 /** 陣営の総合力: 保有ユニットのコスト合計 + 占領 town の収入×10(経済力の重み) */
@@ -416,8 +420,8 @@ interface EngagementResult {
 
 interface Buf { actions: AiAction[]; summary: string[] }
 
-/** 攻撃を実エンジンで適用し、実測の戦果・損失を返す */
-function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; loss: number } {
+/** 攻撃を実エンジンで適用し、実測の戦果・損失を返す。killLoss は撃破された自軍分の喪失 */
+function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; loss: number; killLoss: number } {
   const { g } = ctx;
   const u = opt.attacker;
   const target = opt.target;
@@ -431,6 +435,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   }
   let gain = 0;
   let loss = 0;
+  let killLoss = 0;
   if (target.hp > 0 && canAttackTarget(g, u, target)) {
     buf.actions.push({ type: 'attack', unit: idxOf(g, u), target: idxOf(g, target) });
     attack(g, u, target);
@@ -446,14 +451,15 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   }
   for (const [x, hp] of friendliesBefore) {
     if (x.hp < hp) {
-      loss += (hp - Math.max(0, x.hp)) * perHp(g, x.kind);
+      const v = (hp - Math.max(0, x.hp)) * perHp(g, x.kind) + (x.hp <= 0 ? killBonus(g, x.kind) : 0);
+      loss += v;
       if (x.hp <= 0) {
-        loss += killBonus(g, x.kind);
+        killLoss += v;
         buf.summary.push(`味方の${g.defs[x.kind].name}が撃破された`);
       }
     }
   }
-  return { gain, loss };
+  return { gain, loss, killLoss };
 }
 
 /**
@@ -477,6 +483,7 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   const participants: Unit[] = [];
   let gain = 0;
   let loss = 0;
+  let killLoss = 0;
   for (let step = 0; step < MAX_ATTACKERS; step++) {
     if (g.over) break;
     const aliveTargets = targets.filter((t) => t.hp > 0);
@@ -494,15 +501,22 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
     const r = applyOption(ctx, best, buf);
     gain += r.gain;
     loss += r.loss;
+    killLoss += r.killLoss;
     used.add(best.attacker);
     participants.push(best.attacker);
     if (Date.now() - t0 > TIME_BUDGET_MS) break;
   }
   if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
-  loss += retaliationLoss(ctx, deps, participants);
+  const ret = retaliationLoss(ctx, deps, participants);
+  loss += ret.total;
+  killLoss += ret.killPart;
   // 踏み込みの判断は、戦力・経済力で優位な側ほどリスクを軽視する(性格の risk でも補正)。
-  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける
-  const net = gain * commander.aggression - (loss * commander.defense) / (commander.risk * advantageFactor(ctx));
+  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける。
+  // ただし割り引きは「損害」までに限る。撃破されるユニットの喪失は、どれだけ優位でも
+  // 割り引かない(戦力で勝っていても、沈む戦闘機の価格は下がらないため)
+  const dmgLoss = loss - killLoss;
+  const net = gain * commander.aggression
+    - (commander.defense / commander.risk) * (dmgLoss / advantageFactor(ctx) + killLoss);
   if (net <= 0) { loadState(g, saved); return null; }
 
   ctx.actions.push(...buf.actions);
