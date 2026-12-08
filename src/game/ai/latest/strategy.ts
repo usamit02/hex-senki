@@ -334,6 +334,15 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
   const truckCost = truckKind ? g.defs[truckKind].cost : Infinity;
   const existingTrucks = truckKind ? carriers.filter((u) => u.kind === truckKind).length : 0;
+  // 輸送ユニットが1台も無い場合は、首都に「生産予定の仮想トラック」を置いて
+  // rideEta を計算する。トラック需要は既存の輸送ユニットを使った短縮効果から
+  // しか立たないため、0台のままだと短縮効果が常に0で需要が永久に立たない
+  // (鶏卵問題)。生産の1ターンは ETA に加算して見積もる。
+  // 歩兵が居ない開幕は従来どおり openingDash の概算が需要を担い、ここでは使わない
+  const virtualTruck: Unit | null = carriers.length === 0 && truckKind && capTile
+    ? ({ kind: truckKind, side, x: capTile.x, y: capTile.y, z: capTile.z, carriedBy: null } as unknown as Unit)
+    : null;
+  const rideCarriers = virtualTruck ? [virtualTruck] : carriers;
   // 回収条件: 優位なときは2倍、拮抗・不利なときは3倍の回収が見込める組にだけ新しいトラックを買う
   const paybackMul = (ahead ? 2 : 3) + (commander.supply >= 1.5 ? -0.5 : 0);
 
@@ -361,7 +370,9 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
       const optimistic = Math.ceil(distance(inf, o.at) / Math.max(1, g.defs[inf.kind].move));
       if (optimistic > VALUE_TURNS + 2) continue;
       const walk = walkEta(g, inf, o.at);
-      const ride = rideEta(g, inf, o.at, carriers, driveCostCache);
+      const rideRaw = rideEta(g, inf, o.at, rideCarriers, driveCostCache);
+      // 仮想トラックは生産に1ターンかかる分を加算する
+      const ride = virtualTruck && Number.isFinite(rideRaw) ? rideRaw + 1 : rideRaw;
       const eta = Math.min(walk, ride);
       if (eta < bestOur) { bestOur = eta; repInfOf.set(o, inf); }
       pairs.push({ inf, o, walk, ride, eta, usesTruck: false, benefit: 0, value: 0 });

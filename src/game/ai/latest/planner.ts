@@ -320,10 +320,13 @@ function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALI
   const foe = foeOf(side);
   const out: Objective[] = [];
   const push = pushFactor(g, side, commander);
-  // 防御目標: 本当に脅威が迫っている自軍の town・空港(首都を含む)。脅威が無い拠点は防御目標にしない
+  // 防御目標: 本当に脅威が迫っている自軍の town・空港。脅威が無い拠点は防御目標にしない
   // 脅威の判定: 占領できる敵(歩兵)が近づいているか、敵が3体以上集まっている場合のみ。
   // 単独で飛び回る航空ユニット等では防御目標を立てない(防衛に兵力が張り付くのを防ぐ)
-  // 首都も特例扱いしない(自首都防衛専用の割り当てはしない。2026-12-08 仕様)
+  // 自首都は防衛目標にしない: 敵歩兵が自首都に届いた時点で勝敗は決している前提で、
+  // 自首都防衛に戦力は割かない(2026-12-08 仕様)。通常の town 防衛の判定に首都を
+  // 通すと、敵の先行が近づいた途端に生産直後の戦闘ユニットが首都へ張り付くため、
+  // ここで明示的に除外する
   const threatNear = (at: Cube, radius: number): boolean => {
     let n = 0;
     for (const e of liveUnits(g, foe)) {
@@ -359,8 +362,7 @@ function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALI
   const incomeOf = (t: Town): number => townIncome(t.population);
   const ownedTowns = g.towns.filter((t) => t.owner === side);
   for (const t of ownedTowns) {
-    // 首都も他の town と同じ判定に通す(自首都防衛専用の割り当てはしない。
-    // 敵歩兵が自首都に届く時点で勝敗は決している前提。2026-12-08 仕様)
+    if (t.capital === side) continue; // 自首都は防衛目標にしない(上記)
     const radius = 8;
     const enemyCost = reach.get(key(t.at)) ?? Infinity;
     // すぐ近くの脅威か、到達コストが小さい(数ターンで届く)場合だけ防衛目標にする
@@ -540,8 +542,9 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
     }
   }
   // 2) 緊急の防衛: 敵の到達コストが小さく本当に迫っている拠点だけ、近くのユニットが行く
+  //    自首都(capital)は対象外: 防衛に戦力を割かない(2026-12-08 仕様)
   for (const o of defendObjs) {
-    if (o.airOnly || o.enemyCost > stats.medGroundMove * 3) continue;
+    if (o.airOnly || o.capital || o.enemyCost > stats.medGroundMove * 3) continue;
     while (countOf(o) < Math.max(1, o.guard)) {
       const u = takeNearest(o.at, (x) => distance(x, o.at) <= stats.medGroundMove * 2);
       if (!u) break;
@@ -650,7 +653,7 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
       continue;
     }
     const anyDef = defendObjs
-      .filter((o) => !o.airOnly && countOf(o) < Math.max(1, o.guard))
+      .filter((o) => !o.airOnly && !o.capital && countOf(o) < Math.max(1, o.guard))
       .sort((a, b) => distance(u, a.at) - distance(u, b.at))[0];
     if (anyDef) { getDiv(anyDef).units.push(u); bump(anyDef); }
   }
@@ -1752,31 +1755,47 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
   const ownedTowns: Cube[] = g.towns.filter((t) => t.owner === side).map((t) => t.at);
   const ownedAirports: Cube[] = g.airports.filter((a) => a.owner === side).map((a) => a.at);
   const countOf = (kind: string): number => liveUnits(g, side).filter((u) => u.kind === kind).length;
+  // 拡大期の先行枠(戦闘ユニット1体)で生産済みかどうか。この呼び出し内だけの状態
+  let earlyCombatDone = false;
   for (let iter = 0; iter < 12; iter++) {
     if (liveUnits(g, side).length >= g.settings.maxUnits) return;
-    // 欲しい種の優先順位: 歩兵の維持(占領の停滞防止) → トラック → 師団の不足(不足の多い師団から)
-    // → 対空カウンター(敵航空の半数まで) → 汎用(現在数が少ない種から)
+    // 欲しい種の優先順位: 先行枠(フェーズで異なる) → 師団の不足(不足の多い師団から)
+    // → 補給車 → 対空カウンター(敵航空の半数まで) → 汎用(現在数が少ない種から)
     const capturers = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture);
     const infantryKind = Object.keys(g.defs).find((k) => g.defs[k].canCapture);
-    const prefs: Array<{ kind: string; div: Division | null; orig?: string }> = [];
-    // 歩兵の維持を最優先にする: 前線で歩兵が撃破されたまま補充されないと占領が止まる。
-    // 維持数は「まだ占領していない拠点の数」から決める(序盤は多め、終盤は少なめ)
-    const unownedCount = ctx.objectives.filter((o) => o.kind === 'capture').length;
+    // 占領部隊の相方(トラック)の種
+    const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
     // 歩兵の維持数: 戦略レイヤーがある場合はフェーズで決める。拡大期は取れる town の数だけ
-    // (上限6)、戦闘期は補充用の2だけにして、生産を戦闘ユニットへ全振りする
+    // (上限6)、戦闘期は補充用の2だけにして、生産を戦闘ユニットへ全振りする。
+    // 戦略レイヤーが無い場合は「まだ占領していない拠点の数」から決める(序盤は多め、終盤は少なめ)
+    const unownedCount = ctx.objectives.filter((o) => o.kind === 'capture').length;
     const desiredInfantry = ctx.strategy
       ? ctx.strategy.phase === 'expansion' ? Math.max(2, Math.min(6, ctx.strategy.viableTowns)) : 2
       : Math.max(2, Math.min(5, 2 + Math.ceil(unownedCount / 10)));
-    if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
-    // 占領部隊の相方(トラック): 拡大期はダッシュ計画に必要な台数まで(回収見込みの判定は
+    // トラックの維持数: 拡大期はダッシュ計画に必要な台数まで(回収見込みの判定は
     // 戦略レイヤー側で済んでいる)。戦闘期は新規に買わない(主力が薄くなるのを防ぐ)
-    const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
     const wantTrucks = ctx.strategy
       ? ctx.strategy.phase === 'expansion' ? ctx.strategy.dashDemand : 0
       : 2;
-    if (truckKind && capturers.length > 0 && countOf(truckKind) < wantTrucks) prefs.push({ kind: truckKind, div: null });
+    const expansion = ctx.strategy?.phase === 'expansion';
+    const foeAir = liveUnits(g, ctx.foe).filter((u) => g.defs[u.kind].domain === 'air');
+    // 汎用生産の候補順(現在数が少ない種から)。敵に航空ユニットがいない間は、
+    // 対空専任の種(航空カテゴリへのカウンター種)を最後尾に回す。序盤に対空ミサイルへ
+    // 資金を割くと、敵主力への対抗生産が遅れて致命傷になる。他の種が上限・資金で
+    // 尽きた後(経済や戦力に余裕がある場合)にだけ生産される。敵航空が現れれば
+    // 通常順に戻り、対空カウンター枠(後半で追加)と合わせて即応する
+    const airCats = [...new Set(Object.values(g.defs).filter((d) => d.domain === 'air').map((d) => d.category))];
+    const antiAirKinds = new Set(airCats.map((c) => counterKindFor(g, c)).filter((k): k is string => !!k));
+    const generic = [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost);
+    if (foeAir.length === 0 && antiAirKinds.size > 0) {
+      // 安定ソートで対空専任だけを後ろへ(同グループ内の順序は保つ)
+      generic.sort((a, b) => (antiAirKinds.has(a) ? 1 : 0) - (antiAirKinds.has(b) ? 1 : 0));
+    }
     const divs = [...divisions].sort((a, b) => b.deficits.length - a.deficits.length);
-    for (const d of divs) for (const k of d.deficits) prefs.push({ kind: k, div: d });
+    type Pref = { kind: string; div: Division | null; orig?: string; early?: boolean };
+    // 後半(両フェーズ共通の従来順): 師団の不足 → 補給車 → 対空カウンター
+    const tail: Pref[] = [];
+    for (const d of divs) for (const k of d.deficits) tail.push({ kind: k, div: d });
     // 補給車の維持(予測型): 目標到着時点で燃料切れになる戦闘ユニットがいて道中で補給できない師団には、
     // 補給車を1台つける。優先度は師団の不足種別の後(戦闘ユニットの生産を邪魔しない)
     if (supplyKind) {
@@ -1787,33 +1806,42 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       for (const d of ctx.divisions) {
         if (suppliedDivs.has(d) || covered.has(d)) continue;
         if (countOf(supplyKind) >= supplyCap) break;
-        if (divisionSupplyRisk(ctx, d, ownedTowns, ownedAirports, futurePts)) prefs.push({ kind: supplyKind, div: d });
+        if (divisionSupplyRisk(ctx, d, ownedTowns, ownedAirports, futurePts)) tail.push({ kind: supplyKind, div: d });
       }
       // 補給重視の司令官は、全部隊数の10%(最低1台)を維持目標として上乗せ生産する(総数上限の範囲内)
       if (ctx.commander.supply >= 1.5) {
         const keep = Math.min(Math.max(1, Math.ceil(liveUnits(g, side).length * 0.10)), supplyCap);
         const anyCaptureDiv = ctx.divisions.find((d) => d.objective.kind === 'capture');
-        if (anyCaptureDiv && countOf(supplyKind) + producedSupply < keep) prefs.push({ kind: supplyKind, div: anyCaptureDiv });
+        if (anyCaptureDiv && countOf(supplyKind) + producedSupply < keep) tail.push({ kind: supplyKind, div: anyCaptureDiv });
       }
     }
-    const foeAir = liveUnits(g, ctx.foe).filter((u) => g.defs[u.kind].domain === 'air');
     if (foeAir.length > 0) {
       const ck = counterKindFor(g, g.defs[foeAir[0].kind].category);
       // 需要上限つき: 対空カウンターは敵航空の半数ぶんまでしか作らない
-      if (ck && countOf(ck) < Math.ceil(foeAir.length / 2)) prefs.push({ kind: ck, div: null });
+      if (ck && countOf(ck) < Math.ceil(foeAir.length / 2)) tail.push({ kind: ck, div: null });
     }
-    // 汎用生産: 敵に航空ユニットがいない間は、対空専任の種(航空カテゴリへの
-    // カウンター種)を最後尾に回す。序盤に対空ミサイルへ資金を割くと、敵主力への
-    // 対抗生産が遅れて致命傷になる。他の種が上限・資金で尽きた後(経済や戦力に
-    // 余裕がある場合)にだけ生産される。敵航空が現れれば通常順に戻り、
-    // 対空カウンター枠(上で追加済み)と合わせて即応する
-    const airCats = [...new Set(Object.values(g.defs).filter((d) => d.domain === 'air').map((d) => d.category))];
-    const antiAirKinds = new Set(airCats.map((c) => counterKindFor(g, c)).filter((k): k is string => !!k));
-    const generic = [...combatKinds].sort((a, b) => countOf(a) - countOf(b) || g.defs[a].cost - g.defs[b].cost);
-    if (foeAir.length === 0 && antiAirKinds.size > 0) {
-      // 安定ソートで対空専任だけを後ろへ(同グループ内の順序は保つ)
-      generic.sort((a, b) => (antiAirKinds.has(a) ? 1 : 0) - (antiAirKinds.has(b) ? 1 : 0));
+    // 先行枠: 拡大期は「歩兵1体目 → トラック(dashDemand まで) → 戦闘ユニット1体
+    // → 歩兵の維持」の順にする。歩兵の維持を先頭に置くと、生産可能ヘックスの
+    // 少ない首都(海岸の苫小牧は5マス)では歩兵だけで埋まってトラックも戦闘
+    // ユニットも第1ターンに出なくなる。戦闘期は従来順(歩兵の維持 → トラック)
+    const prefs: Pref[] = [];
+    if (expansion) {
+      if (infantryKind && capturers.length === 0) prefs.push({ kind: infantryKind, div: null });
+      if (truckKind && capturers.length > 0 && countOf(truckKind) < wantTrucks) prefs.push({ kind: truckKind, div: null });
+      if (!earlyCombatDone) {
+        let firstDef: Pref | null = null;
+        for (const d of divs) {
+          if (d.deficits.length > 0) { firstDef = { kind: d.deficits[0], div: d }; break; }
+        }
+        if (firstDef) prefs.push({ ...firstDef, early: true });
+        else if (generic.length > 0) prefs.push({ kind: generic[0], div: null, early: true });
+      }
+      if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
+    } else {
+      if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
+      if (truckKind && capturers.length > 0 && countOf(truckKind) < wantTrucks) prefs.push({ kind: truckKind, div: null });
     }
+    prefs.push(...tail);
     for (const k of generic) {
       prefs.push({ kind: k, div: null });
     }
@@ -1866,6 +1894,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     ctx.actions.push({ type: 'produce', kind, hex: key(bestTile) });
     if (!produce(g, side, kind, bestTile)) return;
     ctx.summary.push(`${g.defs[kind].name}を生産`);
+    if (pick.early) earlyCombatDone = true; // 拡大期の先行枠で戦闘ユニットを出した
     // 生産した分、その師団の不足から該当種を解消したものとする
     if (forDiv) forDiv.deficits = forDiv.deficits.filter((k) => k !== kind);
     // 代替で生産した場合は、元の種(戦闘機など)の不足も解消したものとする(同じ師団に二重に作らない)
