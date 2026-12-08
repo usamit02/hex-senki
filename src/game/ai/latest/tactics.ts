@@ -246,6 +246,8 @@ function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): A
   const out: AttackOption[] = [];
   const myTile = tileAt(g, u);
   if (!myTile) return out;
+  // 留まっても失われるユニットは、攻撃先の燃料安全を問わない(落ちるか撃たれるかの二択なら撃つ)
+  const doomed = isDoomed(ctx, deps, u);
   const consider = (dest: Tile | null, cost: number, target: Unit, w: WeaponDef | null): void => {
     if (!w || target.hp <= 0) return;
     const dmg = calcDamage(g, u, target, w);
@@ -285,7 +287,7 @@ function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): A
         const dest = g.tiles.get(k);
         if (!dest || equals(dest, u)) continue;
         if (deps.blocksCapture(g, side, dest)) continue; // 占領用ヘックスは歩兵のために空ける
-        if (!deps.fuelSafeAfter(ctx, u, dest, cost)) continue;
+        if (!doomed && !deps.fuelSafeAfter(ctx, u, dest, cost)) continue;
         for (const t of targets) {
           if (t.hp <= 0) continue;
           consider(dest, cost, t, pickWeaponAfterMove(g, u, t, distance(dest, t)));
@@ -601,6 +603,31 @@ function fullRetaliation(ctx: Ctx, deps: TacticsDeps, u: Unit, dest: Tile | null
 }
 
 /**
+ * その場に留まっても次ターンに確実に失われるユニットか。
+ * 現在地が致命的(脅威が残HP以上)か、航空ユニットが補給なしでは落ちる状態で、
+ * 「脅威が残HP未満 かつ 燃料安全」を満たす移動先(現在地を含む)が1つも無い場合。
+ * こうなったユニットは失われることが確定しているため、損害覚悟の攻撃に価値が出る
+ */
+function isDoomed(ctx: Ctx, deps: TacticsDeps, u: Unit): boolean {
+  const { g, side } = ctx;
+  const myTile = tileAt(g, u);
+  if (!myTile) return false;
+  const threatDoomed = deps.threatAt(g, side, myTile, u.kind) >= u.hp;
+  const fuelDoomed = g.defs[u.kind].domain === 'air' && !deps.fuelSafeAfter(ctx, u, myTile, 0);
+  if (!threatDoomed && !fuelDoomed) return false;
+  // 現在地自体が安全圏なら対象外
+  if (deps.fuelSafeAfter(ctx, u, myTile, 0) && deps.threatAt(g, side, myTile, u.kind) < u.hp) return false;
+  const reach = reachable(g, u);
+  for (const [k, cost] of reach) {
+    const t = g.tiles.get(k);
+    if (!t || equals(t, u)) continue;
+    if (!deps.fuelSafeAfter(ctx, u, t, cost)) continue;
+    if (deps.threatAt(g, side, t, u.kind) < u.hp) return false; // 逃げ切れる先がある
+  }
+  return true;
+}
+
+/**
  * 交戦圏外の戦闘ユニットによる単独攻撃。2つの経路で判断する:
  * - 孤立した敵への攻撃: 反撃+標的自身の報復まで含めた1対1の実数比較
  * - フリーショット: 孤立していなくても、反撃+全敵からの報復が自軍1HP分の価値以下なら
@@ -614,6 +641,7 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
     if (u.acted || u.hp <= 0) continue;
     let best: AttackOption | null = null;
     let bestNet = 0;
+    const doomed = isDoomed(ctx, deps, u);
     for (const opt of attackOptions(ctx, deps, u, foes)) {
       let net = -Infinity;
       if (isIsolatedTarget(ctx, deps, u, opt.dest, opt.target)) {
@@ -641,6 +669,9 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
           net = Math.max(net, opt.gain - totalLoss);
         }
       }
+      // 留まっても確実に失われるユニットは、交換が不利でも攻撃する
+      // (次ターンに撃墜されるか燃料切れで落ちるかの二択なら、被害を与えてから落ちる方が合理的)
+      if (doomed && opt.gain > 0) net = Math.max(net, opt.gain);
       if (net > bestNet) { bestNet = net; best = opt; }
     }
     if (best) {

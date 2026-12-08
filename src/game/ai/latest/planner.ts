@@ -690,10 +690,22 @@ function threatAt(g: Game, side: Side, at: Cube, kind: string): number {
     if (e.carriedBy) continue;
     const ed = g.defs[e.kind];
     if (ed.weapons.length === 0) continue;
-    const maxRange = Math.max(...ed.weapons.map((w) => w.range));
-    if (distance(e, at) > ed.move + maxRange) continue;
+    const d = distance(e, at);
     let best = 0;
-    for (const w of ed.weapons) best = Math.max(best, w.power * (w.vs?.[myDef.category] ?? 0));
+    for (const w of ed.weapons) {
+      const vs = w.vs?.[myDef.category] ?? 0;
+      if (vs <= 0) continue;
+      const minR = w.minRange ?? 1;
+      // その場から撃てる場合(射程と最小射程の範囲内)
+      if (d >= minR && d <= w.range) {
+        best = Math.max(best, w.power * vs);
+      } else if (w.range < 2 && d <= ed.move + w.range) {
+        // 移動後に撃てるのは射程1の武装だけ(エンジンの規則)。
+        // 対空ミサイル(射程2〜5)のように移動と発射が両立しない武装は、
+        // 射程の外・最小射程の内側では次ターンの脅威にならない
+        best = Math.max(best, w.power * vs);
+      }
+    }
     const v = Math.max(0, Math.round(best) - (myDef.defense + terrainDef));
     if (v > 0) parts.push(v);
   }
@@ -1140,6 +1152,26 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
       }
       if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
     }
+  }
+  // 窮余の脱出: 現在地が致命的(次ターンに確実に全滅する)なのに、安全な前進・追撃の
+  // 候補が1つも無い場合は、待機せず、到達可能な中で最も脅威が低いヘックスへ逃げる。
+  // 燃料安全は絶対条件として維持する(燃料切れの特攻はさせない)
+  if (cands.length === 0 && threatAt(g, side, myTile, u.kind) >= u.hp) {
+    let bestT: Tile | null = null;
+    let bestThreat = Infinity;
+    let bestBack = Infinity;
+    for (const [k, cost] of reach) {
+      const t = g.tiles.get(k);
+      if (!t || equals(t, u)) continue;
+      if (!fuelSafeAfter(ctx, u, t, cost)) continue;
+      if (blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
+      const th = threatAt(g, side, t, u.kind);
+      const back = nearestResupplyDist(g, side, u, t);
+      if (th < bestThreat || (th === bestThreat && back < bestBack)) {
+        bestThreat = th; bestBack = back; bestT = t;
+      }
+    }
+    if (bestT) cands.push({ score: 10, dest: bestT, cost: reach.get(key(bestT)) ?? 0, target: null });
   }
   // その場で待機(占領はしないが、地形防御と脅威で評価)
   {
