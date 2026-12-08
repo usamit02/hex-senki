@@ -28,8 +28,11 @@ import type { Ctx } from './planner';
  * 5. 交戦圏外でも、孤立した敵(反撃以外に次ターンの報復が届かない敵)への攻撃は
  *    1対1の実数比較で判断する。戦闘機の単独特攻もこの枠組みで扱う。
  *    孤立していなくても、反撃+全敵からの報復が1HP分以下の「損害がほぼない攻撃」
- *    (フリーショット)は実行する。占領役の撃破には、奪えたであろう town の
- *    収入5ターン分を上乗せして評価する(歩兵は素のコストが安く、誰も仕掛けないため)。
+ *    (フリーショット)は実行する。占領がらみの撃破には占領複利利益(収入×10ターン、
+ *    戦略レイヤーと共通の換算レート)を上乗せして評価する: 敵の占領役の撃破は
+ *    「奪えたであろう town の収入10ターン分」、自軍の占領役を次ターンに殺せる
+ *    位置にいる敵の撃破は「守れる占領の収入10ターン分」(歩兵は素のコストが安く、
+ *    占領価値で数えないと誰も仕掛けない/守らないため)。
  * 6. 踏み込みの判断は、戦力・経済力(保有ユニット+占領 town の収入)で優位な側ほど
  *    損失を割り引く。劣位な側には補正を掛けない。
  * 7. ヒット&アウェイ: 突出して孤立したユニットが、その場に留まれば全滅する見込みの
@@ -170,7 +173,8 @@ function predictCounterLoss(g: Game, attacker: Unit, dest: Tile | null, target: 
 }
 
 /**
- * 占領役を撃破する追加価値: その歩兵が奪えたであろう town の収入5ターン分。
+ * 占領役を撃破する追加価値: その歩兵が奪えたであろう town の収入10ターン分
+ * (占領価値の換算レート。2026-12-08 仕様で戦略レイヤーと統一)。
  * 歩兵自体のコストは安く、素の価値計算だけでは誰も仕掛けないため
  */
 function captureDenialPremium(g: Game, target: Unit): number {
@@ -182,14 +186,47 @@ function captureDenialPremium(g: Game, target: Unit): number {
     if (distance(target, t.at) > def.move * 2) continue;
     best = Math.max(best, townIncome(t.population));
   }
-  return best * 5;
+  return best * 10;
+}
+
+/**
+ * 占領がらみの撃破の追加価値(占領複利利益)。captureDenialPremium に加えて、
+ * 自軍の占領役(またはその輸送側)を次ターンに殺せる位置にいる武装した敵の撃破は、
+ * その占領役が狙う town の収入10ターン分を「守れる占領」として上乗せする。
+ * 占領に絡む交戦を、ユニット価格だけの交換より有利に数えるためのもの
+ */
+function occupationPremium(ctx: Ctx, target: Unit): number {
+  const { g, side } = ctx;
+  let premium = captureDenialPremium(g, target);
+  const tdef = g.defs[target.kind];
+  if (tdef.weapons.length === 0) return premium;
+  for (const inf of liveUnits(g, side)) {
+    if (!g.defs[inf.kind].canCapture || inf.hp <= 0) continue;
+    const obj = ctx.occTargets.get(inf);
+    if (!obj?.town) continue;
+    // 搭載中の占領役は輸送側ごと殺されるため、脅威の対象は輸送側で測る
+    const victim = inf.carriedBy ?? inf;
+    const vcat = g.defs[victim.kind].category;
+    let dmg = 0;
+    let range = 0;
+    for (const w of tdef.weapons) {
+      if ((w.vs?.[vcat] ?? 0) <= 0) continue;
+      range = Math.max(range, w.range);
+      dmg = Math.max(dmg, calcDamage(g, target, victim, w));
+    }
+    if (dmg < victim.hp) continue; // 殺せない脅威は占領を止めない
+    if (distance(target, victim) > tdef.move + range) continue; // 次ターンに届かない
+    premium = Math.max(premium, townIncome(obj.town.population) * 10);
+  }
+  return premium;
 }
 
 /** 与ダメージ側の戦果(予測)。搭載ユニットへの巻き添えも概算で含める */
-function predictGain(g: Game, target: Unit, dmg: number): number {
+function predictGain(ctx: Ctx, target: Unit, dmg: number): number {
+  const g = ctx.g;
   let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
   if (dmg >= target.hp) {
-    gain += killBonus(g, target.kind) + captureDenialPremium(g, target);
+    gain += killBonus(g, target.kind) + occupationPremium(ctx, target);
     for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind) + killBonus(g, c.kind);
   } else {
     for (const c of cargoList(g, target)) {
@@ -214,7 +251,7 @@ function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): A
     const dmg = calcDamage(g, u, target, w);
     const opt: AttackOption = {
       attacker: u, dest, cost, target, dmg,
-      gain: predictGain(g, target, dmg),
+      gain: predictGain(ctx, target, dmg),
       counterLoss: predictCounterLoss(g, u, dest, target, dmg),
     };
     const prev = out.find((o) => o.target === target);
@@ -384,7 +421,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   const target = opt.target;
   const friendliesBefore = new Map<Unit, number>(liveUnits(g, ctx.side).map((x) => [x, x.hp]));
   const targetBefore = target.hp;
-  const denial = captureDenialPremium(g, target);
+  const denial = occupationPremium(ctx, target);
   const cargoBefore = new Map<Unit, number>(cargoList(g, target).map((c) => [c, c.hp]));
   if (opt.dest && !equals(opt.dest, u)) {
     buf.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(opt.dest) });
