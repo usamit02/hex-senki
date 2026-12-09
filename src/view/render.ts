@@ -17,6 +17,8 @@ export const HEX_SIZE = 30;
 export interface BoardCallbacks {
   onHexClick(c: Cube): void;
   onHexRightClick(c: Cube | null, screen: { x: number; y: number }): void;
+  /** ホバー中のヘックス(マップ外・ドラッグ開始・画面外では null) */
+  onHexHover(c: Cube | null, screen: { x: number; y: number }): void;
 }
 
 /** 3Dモデル表示用: ユニットの画面(CSSピクセル)位置と大きさ */
@@ -517,7 +519,11 @@ class BoardScene extends Phaser.Scene {
     this.input.addPointer(1);
 
     // ドラッグでスクロール / 動かなければクリックとして扱う
+    this.input.on('gameout', () => {
+      this.cb?.onHexHover(null, { x: 0, y: 0 });
+    });
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      this.cb?.onHexHover(null, { x: 0, y: 0 });
       this.downPos = { x: p.x, y: p.y };
       this.downButton = p.button;
       this.dragged = false;
@@ -554,7 +560,18 @@ class BoardScene extends Phaser.Scene {
         this.dragged = true;
         return;
       }
-      if (!p.isDown || !this.downPos) return;
+      if (!p.isDown) {
+        // ホバー(ドラッグ中でない時): カーソル下のヘックスを通知する
+        if (this.cb && this.gameRef) {
+          const world = p.positionToCamera(cam) as { x: number; y: number };
+          const cube = fromPixel(world.x, world.y, HEX_SIZE);
+          const ev = p.event as MouseEvent;
+          this.cb.onHexHover(this.gameRef.tiles.has(key(cube)) ? cube : null,
+            { x: ev.clientX ?? p.x, y: ev.clientY ?? p.y });
+        }
+        return;
+      }
+      if (!this.downPos) return;
       const dx = p.x - (p.prevPosition?.x ?? p.x);
       const dy = p.y - (p.prevPosition?.y ?? p.y);
       if (Math.abs(p.x - this.downPos.x) + Math.abs(p.y - this.downPos.y) > 6) this.dragged = true;

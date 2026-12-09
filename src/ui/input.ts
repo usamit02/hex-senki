@@ -167,6 +167,18 @@ export function describeIncome(g: Game): string {
   return `<b>収入表(占領済み市町村)</b><table class="income-table"><tr><th>市町村</th><th>人口</th><th>収入</th></tr>${rows.join('')}<tr><th>合計</th><th></th><th class="num">+${income(g, 'p')}</th></tr></table>`;
 }
 
+/** ユニット情報の簡易表示(ホバーチップ用)。例: 燃料10/40武装2/5,10/10 */
+export function describeUnitCompact(g: Game, u: Unit): string {
+  const def = g.defs[u.kind];
+  let s = `燃料${u.fuel}/${def.fuel}`;
+  if (def.weapons.length > 0) {
+    const parts = def.weapons.map((w) =>
+      !g.settings.supply || w.ammo < 0 ? '∞' : `${u.ammo[w.name] ?? 0}/${w.ammo}`);
+    s += `武装${parts.join(',')}`;
+  }
+  return s;
+}
+
 /** ユニット情報(左ペイン表示用)。武装と残弾も出す */
 export function describeUnit(g: Game, u: Unit): string {
   const cargos = cargoList(g, u);

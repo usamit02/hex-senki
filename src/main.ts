@@ -6,7 +6,7 @@ import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
 import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
-import { confirmSelected, describeHex, describeIncome, describeUnit, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
+import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
 import { canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
@@ -77,6 +77,7 @@ const current = (): Game => {
 function refresh(): void {
   if (!game) return;
   const g = game;
+  hud.hideUnitTip(); // 状態が変わったらホバーチップは消す(古い数値を残さない)
   // 交戦演出と効果音(rules が積んだイベントをここで消費する)
   if (g.pendingFx) {
     const fx = g.pendingFx;
@@ -1061,12 +1062,18 @@ const hud = createHud({
 
 // カメラのスクロール・ズームに全体図の表示枠を追随させる
 renderer.setCameraMoveHandler(() => {
+  hud.hideUnitTip(); // カメラが動いたらホバーチップは消す(位置がずれるため)
   if (game) hud.drawMinimap(game, renderer.getViewport(), renderer.worldSize());
 });
 
 const inputDeps: InputDeps = { getGame: current, refresh };
 
 const boardCallbacks: BoardCallbacks = {
+  onHexHover: (c, screen) => {
+    const u = c ? unitAt(current(), c) : undefined;
+    if (!u) { hud.hideUnitTip(); return; }
+    hud.showUnitTip(screen.x, screen.y, describeUnitCompact(current(), u));
+  },
   onHexClick: (c) => {
     hud.hideContext();
     current().pinnedInfo = null; // 左クリックで右クリック固定表示を解除する
