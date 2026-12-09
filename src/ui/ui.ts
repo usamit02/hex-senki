@@ -68,6 +68,9 @@ export interface Hud {
   showError(text: string): void;
   showContext(x: number, y: number, infoHtml: string, actions: ContextAction[]): void;
   hideContext(): void;
+  /** ユニットホバーの簡易チップ(燃料・残弾)をカーソル脇に出す */
+  showUnitTip(x: number, y: number, text: string): void;
+  hideUnitTip(): void;
   showInfo(html: string): void;
   /** 戦闘結果ポップアップ(数秒でフェードアウト) */
   showBattlePopup(html: string): void;
@@ -107,6 +110,7 @@ export function createHud(handlers: HudHandlers): Hud {
   const newGame = el<HTMLButtonElement>('bn');
   const fitView = el<HTMLButtonElement>('bf');
   const ctx = el('ctx');
+  const unitTip = el('unit-tip');
   const produceButtons = new Map<string, HTMLButtonElement>();
 
   endTurn.onclick = handlers.onEndTurn;
@@ -549,6 +553,17 @@ export function createHud(handlers: HudHandlers): Hud {
       ctx.style.top = `${Math.max(4, Math.min(y, window.innerHeight - h - 8))}px`;
     },
     hideContext,
+    showUnitTip(x, y, text) {
+      unitTip.textContent = text;
+      unitTip.hidden = false;
+      const w = unitTip.offsetWidth;
+      const h = unitTip.offsetHeight;
+      unitTip.style.left = `${Math.max(4, Math.min(x + 14, window.innerWidth - w - 8))}px`;
+      unitTip.style.top = `${Math.max(4, Math.min(y + 16, window.innerHeight - h - 8))}px`;
+    },
+    hideUnitTip() {
+      unitTip.hidden = true;
+    },
     showBattlePopup(html) {
       const popup = el('battle-popup');
       popup.innerHTML = html;

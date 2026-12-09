@@ -1,23 +1,31 @@
-import { distance, fromOffset } from '../../hex';
+import { distance, equals, fromOffset, key, neighbors } from '../../hex';
+import { calcDamage, moveCostOf } from '../../rules';
 import { capitalOf, liveUnits, tileAt, townIncome } from '../../state';
-import type { Cube, Game, Side, Unit } from '../../types';
+import type { Cube, Game, Side, Tile, Unit } from '../../types';
 import type { Personality } from '../types';
 import type { Objective } from './planner';
 
 /**
- * 戦略レイヤー(planner.ts の師団編成の上位)。
- * 師団が「歩兵の行く先に付いていく」だけだと、town が少なく遠いマップでは
- * 戦力が薄く広がって各個撃破されるため、ここで盤面全体を見て作戦を決める。
+ * 戦略レイヤー(planner.ts の師団編成の上位)。2026-12-08 の仕様で占領計画を再構成した。
+ * 中核は「歩兵の占領速度を最大に保ちつつ、歩兵を撃破されない」の一点。
  *
- * - フェーズ判定: 拡大期(占領レース)か戦闘期か。切り替えは先読みで決める:
- *   敵主力との接触予測ターンが、生産した戦闘ユニットの前線到着リードタイムを
- *   下回ったら戦闘期に移る(その時点から作らないと接触に間に合わないため)
- * - 拡大期: 歩兵+トラックの組で、どの town をいつ取るかの割り当てを最適化する。
- *   トラックは「短縮ターン数×town収入」で回収できる組にだけ使う
- * - 戦況(ahead): ユニット価値+収入×10 でプレイヤーを上回るかどうか。
- *   護衛の要否や回収条件の厳しさがこれで変わる(planner.ts 側で使う)
- * - 敵クラスタ: 武装した敵を距離で連結した集団。戦闘期の方面数の上限と、
- *   局地優位(1.3倍)の計算に使う
+ * - 最速占領ルートの列挙: 各歩兵(徒歩・トラック・ヘリ、ダッシュ込み)×各 town について、
+ *   実経路(地形込みの移動コスト)で占領完了ターンを計算する
+ * - 護衛の要否判定: 各 town について、敵戦闘ユニットの到達ターンと歩兵の占領
+ *   タイムラインを照合し、占領直後の敵ターンに歩兵を殺せる敵が実際に届く場合のみ
+ *   「護衛が必要」と判定する。生存判定は歩兵単独ではなく、味方戦闘ユニットの
+ *   反撃(返り討ち)まで含めた交換計算で行う: 敵が歩兵を殺しても返り討ちで
+ *   割に合わない(潜った敵が撃破され、かつ歩兵より高価な)場合は安全とみなす
+ * - 最悪ケースは想定しない: 敵の占領役が先着する town には送らないが、
+ *   脅威のある town でも占領価値が高ければ割り当てはする(複数ルートの同時展開。
+ *   1ルートが囮として敵を引き付ける展開を許す)
+ * - 占領価値 = town収入 × 残りターン(評価窓は10ターン)。この収入×10ターンが
+ *   犠牲予算の換算レートでもある(収入平均50の town ≒ 戦闘ユニット1体分)。
+ *   目標の先にさらに town が連なっている方を優先する(チェーンの奥行きボーナス)
+ * - フェーズ判定: 拡大期(占領レース)か戦闘期か。敵主力との接触予測ターンが、
+ *   生産した戦闘ユニットの前線到着リードタイムを下回ったら戦闘期に移る
+ * - 戦況(ahead): ユニット価値+収入×10 で相手を上回るかどうか
+ *   (トラックの回収条件の厳しさがこれで変わる)
  */
 
 export interface StrategyAssessment {
@@ -26,7 +34,7 @@ export interface StrategyAssessment {
   ahead: boolean;
   ownPower: number;
   foePower: number;
-  /** 敵主力クラスタの数(戦闘期に戦力を配る方面数の上限) */
+  /** 敵主力クラスタの数 */
   foeClusters: number;
   /** 敵クラスタの重心と戦力 */
   frontPower: Array<{ at: Cube; power: number }>;
@@ -34,13 +42,18 @@ export interface StrategyAssessment {
   contactTurns: number;
   /** 生産した戦闘ユニットが前線に届くまで(ターン) */
   leadTurns: number;
-  /** 拡大対象として成り立つ(敵より先着できる)未占領 town の数 */
+  /** 敵の占領役より先着できる未占領 town の数 */
   viableTowns: number;
   /** ダッシュ計画に必要なトラック総数(既存+回収見込みのある新規) */
   dashDemand: number;
-  /** 拡大期の占領割り当て(歩兵→目標)。戦闘期では空 */
+  /** 占領割り当て(歩兵→目標)。最速ルートと占領価値で決める(両フェーズ共通) */
   assignments: Map<Unit, Objective>;
+  /** 占領目標ごとの護衛要否(到達範囲と交換計算で判定)。planner の師団編成が使う */
+  escortNeeds: Map<Objective, boolean>;
 }
+
+/** 占領価値の評価窓(ターン)。town 1個の価値 = 収入 × このターン数 */
+const VALUE_TURNS = 10;
 
 const foeOf = (s: Side): Side => (s === 'p' ? 'e' : 'p');
 
@@ -61,6 +74,108 @@ function medianOf(nums: number[]): number {
 function medGroundMove(g: Game): number {
   const moves = Object.values(g.defs).filter((d) => d.domain === 'ground' && d.move > 0).map((d) => d.move);
   return Math.max(1, medianOf(moves));
+}
+
+/** 指定ユニットが目標ヘックスへ到達するまでの移動コスト(自種のプロファイルでダイクストラ。
+ * planner.ts の travelCost と同じ計算を、戦略レイヤー単独で使えるようここにも持つ) */
+function travelCost(g: Game, mover: Unit, to: Cube): number {
+  const dist = new Map<string, number>();
+  const pq: Array<[number, Tile]> = [];
+  const start = tileAt(g, mover);
+  if (!start) return Infinity;
+  dist.set(key(start), 0);
+  pq.push([0, start]);
+  const goal = tileAt(g, to);
+  if (!goal) return Infinity;
+  while (pq.length) {
+    let bi = 0;
+    for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[bi][0]) bi = i;
+    const [c, t] = pq.splice(bi, 1)[0];
+    if (c > (dist.get(key(t)) ?? Infinity)) continue;
+    if (equals(t, goal)) return c;
+    for (const n of neighbors(t)) {
+      const nt = tileAt(g, n);
+      if (!nt) continue;
+      const step = moveCostOf(g, mover, nt);
+      if (!Number.isFinite(step)) continue;
+      const nc = c + step;
+      if (nc < (dist.get(key(nt)) ?? Infinity)) { dist.set(key(nt), nc); pq.push([nc, nt]); }
+    }
+  }
+  return dist.get(key(goal)) ?? Infinity;
+}
+
+/** 徒歩で目標へ着くまでのターン数(実経路の移動コストから) */
+function walkEta(g: Game, inf: Unit, at: Cube): number {
+  const cost = travelCost(g, inf, at);
+  if (!Number.isFinite(cost)) return Infinity;
+  return Math.max(1, Math.ceil(cost / Math.max(1, g.defs[inf.kind].move)));
+}
+
+/**
+ * 輸送を使った場合の到着ターン数(実経路ベースの見積もり)。
+ * 合流(互いに近づく)→搭乗→輸送側が目標の隣まで走って town の上へ降ろす、をターン単位で数える。
+ * 駆動側の経路は実移動コストで測り、最後の1ステップ(town へ入る分)は
+ * 「隣接から降ろす」分として差し引く
+ */
+function rideEta(g: Game, inf: Unit, at: Cube, carriers: Unit[], driveCostCache: Map<string, number>): number {
+  const infMove = Math.max(1, g.defs[inf.kind].move);
+  const townTile = tileAt(g, at);
+  let best = Infinity;
+  for (const c of carriers) {
+    const cm = Math.max(1, g.defs[c.kind].move);
+    const ck = `${c.x},${c.y},${c.z}|${key(at)}|${c.kind}`;
+    let drive = driveCostCache.get(ck);
+    if (drive === undefined) {
+      const total = travelCost(g, c, at);
+      drive = Number.isFinite(total) && townTile ? Math.max(0, total - moveCostOf(g, c, townTile)) : Infinity;
+      driveCostCache.set(ck, drive);
+    }
+    if (!Number.isFinite(drive)) continue;
+    const meet = inf.carriedBy === c ? 0 : Math.ceil(distance(inf, c) / (infMove + cm));
+    // 合流に使うターンの間、輸送側も目標方向へ進めるため、その分は駆動コストから差し引く
+    const remaining = Math.max(0, drive - meet * cm);
+    const eta = meet === 0 ? Math.max(1, Math.ceil(drive / cm)) : meet + Math.ceil(remaining / cm);
+    if (eta < best) best = eta;
+  }
+  return best;
+}
+
+/** attacker が defender 種別に有効な武装を持つ場合の最大射程。有効な武装が無ければ -1 */
+function rangeVs(g: Game, attacker: Unit, defenderKind: string): number {
+  const cat = g.defs[defenderKind].category;
+  let r = -1;
+  for (const w of g.defs[attacker.kind].weapons) {
+    if ((w.vs?.[cat] ?? 0) > 0) r = Math.max(r, w.range);
+  }
+  return r;
+}
+
+/**
+ * attacker が、defenderAt にいる defender へ与えられる最大ダメージ(実ダメージ計算)。
+ * 射程内に陣取れる前提で、距離に依存しないダメージだけを測る
+ */
+function bestDamageVs(g: Game, attacker: Unit, defender: Unit, defenderAt: Cube): number {
+  const cat = g.defs[defender.kind].category;
+  const saved = { x: defender.x, y: defender.y, z: defender.z };
+  defender.x = defenderAt.x; defender.y = defenderAt.y; defender.z = defenderAt.z;
+  let best = 0;
+  for (const w of g.defs[attacker.kind].weapons) {
+    if ((w.vs?.[cat] ?? 0) <= 0) continue;
+    best = Math.max(best, calcDamage(g, attacker, defender, w));
+  }
+  defender.x = saved.x; defender.y = saved.y; defender.z = saved.z;
+  return best;
+}
+
+/** mover が target の射撃位置(射程 range 以内)へ到達するターン数(実経路ベース) */
+function arrivalTurn(g: Game, mover: Unit, target: Cube, range: number): number {
+  const cost = travelCost(g, mover, target);
+  if (!Number.isFinite(cost)) return Infinity;
+  const d = distance(mover, target);
+  const perHex = d > 0 ? cost / d : 0;
+  const reachCost = Math.max(0, cost - range * perHex);
+  return Math.ceil(reachCost / Math.max(1, g.defs[mover.kind].move));
 }
 
 interface Cluster { units: Unit[]; power: number; at: Cube; move: number }
@@ -101,23 +216,66 @@ function clustersOf(g: Game, side: Side): Cluster[] {
   });
 }
 
-/** 徒歩で目標へ着くまでのターン数(キューブ距離ベースの概算。戦略層ではこれで足りる) */
-function walkEta(g: Game, inf: Unit, at: Cube): number {
-  return Math.ceil(distance(inf, at) / Math.max(1, g.defs[inf.kind].move));
-}
-
-/** 輸送を使った場合の到着ターン数の概算(合流→搭乗→輸送側が走る→隣接から降車して踏む) */
-function rideEta(g: Game, inf: Unit, at: Cube, carriers: Unit[]): number {
-  const infMove = Math.max(1, g.defs[inf.kind].move);
-  let best = Infinity;
-  for (const c of carriers) {
-    const cm = Math.max(1, g.defs[c.kind].move);
-    const meet = inf.carriedBy === c ? 0 : Math.ceil(distance(inf, c) / (infMove + cm));
-    // 最後の1ヘックスは、隣接まで走った輸送側が town の上へ降ろす分(走行距離に数えない)
-    const eta = meet + Math.ceil(Math.max(0, distance(inf, at) - meet * infMove - 1) / cm);
-    if (eta < best) best = eta;
+/**
+ * 護衛の要否判定: 目標 town に最速で向かう歩兵(repInf、占領完了ターン eta)について、
+ * 占領直後の敵ターンに歩兵を殺せる敵が実際に届くかを判定する。
+ * 届く敵がいても、味方戦闘ユニットの反撃で潜った敵を撃破でき、かつ敵の方が
+ * 高価なら、その攻撃は敵にとって割に合わないため「護衛は不要(安全)」とみなす
+ */
+function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: Unit, eta: number): boolean {
+  if (!Number.isFinite(eta)) return false;
+  // 潜ってくる敵: 占領完了までに射撃位置へ届き、歩兵を殺せるダメージを持つ敵戦闘ユニット
+  interface Diver { e: Unit; dmg: number }
+  const divers: Diver[] = [];
+  let totalDmg = 0;
+  for (const e of liveUnits(g, foe)) {
+    if (e.carriedBy || g.defs[e.kind].weapons.length === 0) continue;
+    const range = rangeVs(g, e, repInf.kind);
+    if (range < 0) continue;
+    const em = Math.max(1, g.defs[e.kind].move);
+    // キューブ距離の楽観見積もりで届かない敵は、実経路を引くまでもなく対象外
+    if (Math.ceil(Math.max(0, distance(e, o.at) - range) / em) > eta) continue;
+    if (arrivalTurn(g, e, o.at, range) > eta) continue;
+    const dmg = bestDamageVs(g, e, repInf, o.at);
+    if (dmg <= 0) continue;
+    divers.push({ e, dmg });
+    totalDmg += dmg;
   }
-  return best;
+  if (totalDmg < repInf.hp) return false; // 集中攻撃でも殺せない
+  // 反撃による抑止: 占領の翌ターンまでに射撃位置へ届く味方戦闘ユニットが、
+  // 潜った敵を撃破できるなら、その敵の攻撃は割に合わないものとして数えない
+  const friends = liveUnits(g, side).filter((f) => f !== repInf && f !== repInf.carriedBy
+    && !f.carriedBy && g.defs[f.kind].weapons.length > 0);
+  const cover: Array<{ f: Unit; used: boolean }> = [];
+  for (const f of friends) {
+    const range = Math.max(0, ...g.defs[f.kind].weapons.map((w) => w.range));
+    const fm = Math.max(1, g.defs[f.kind].move);
+    if (Math.ceil(Math.max(0, distance(f, o.at) - range) / fm) > eta + 1) continue;
+    if (arrivalTurn(g, f, o.at, range) > eta + 1) continue;
+    cover.push({ f, used: false });
+  }
+  divers.sort((a, b) => b.dmg - a.dmg);
+  let remaining = totalDmg;
+  for (const d of divers) {
+    const avail = cover.filter((c) => !c.used)
+      .map((c) => ({ c, dmg: bestDamageVs(g, c.f, d.e, d.e) }))
+      .filter((x) => x.dmg > 0)
+      .sort((a, b) => b.dmg - a.dmg);
+    let dealt = 0;
+    const spent: Array<{ c: { f: Unit; used: boolean } }> = [];
+    for (const x of avail) {
+      if (dealt >= d.e.hp) break;
+      dealt += x.dmg;
+      spent.push(x);
+    }
+    // 返り討ちで撃破でき、かつ潜った敵の方が歩兵より高価な場合だけ抑止が効く
+    if (dealt >= d.e.hp && g.defs[d.e.kind].cost > g.defs[repInf.kind].cost) {
+      for (const x of spent) x.c.used = true;
+      remaining -= d.dmg;
+      if (remaining < repInf.hp) return false;
+    }
+  }
+  return remaining >= repInf.hp;
 }
 
 export function assessStrategy(g: Game, side: Side, objectives: Objective[], commander: Personality): StrategyAssessment {
@@ -169,54 +327,74 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
     }
   }
 
-  // 拡大の成否判定と割り当て(組ごとの到着ターンと収支で決める)
+  // 占領ルートの列挙(実経路)と、敵の占領役の先着ターン
   const captureObjs = objectives.filter((o) => o.kind === 'capture' && o.town);
   const infantries = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy);
   const carriers = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && u.hp > 0);
   const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
   const truckCost = truckKind ? g.defs[truckKind].cost : Infinity;
   const existingTrucks = truckKind ? carriers.filter((u) => u.kind === truckKind).length : 0;
+  // 輸送ユニットが1台も無い場合は、首都に「生産予定の仮想トラック」を置いて
+  // rideEta を計算する。トラック需要は既存の輸送ユニットを使った短縮効果から
+  // しか立たないため、0台のままだと短縮効果が常に0で需要が永久に立たない
+  // (鶏卵問題)。生産の1ターンは ETA に加算して見積もる。
+  // 歩兵が居ない開幕は従来どおり openingDash の概算が需要を担い、ここでは使わない
+  const virtualTruck: Unit | null = carriers.length === 0 && truckKind && capTile
+    ? ({ kind: truckKind, side, x: capTile.x, y: capTile.y, z: capTile.z, carriedBy: null } as unknown as Unit)
+    : null;
+  const rideCarriers = virtualTruck ? [virtualTruck] : carriers;
   // 回収条件: 優位なときは2倍、拮抗・不利なときは3倍の回収が見込める組にだけ新しいトラックを買う
   const paybackMul = (ahead ? 2 : 3) + (commander.supply >= 1.5 ? -0.5 : 0);
-  const horizon = Math.max(3, Math.min(10, Number.isFinite(contactTurns) ? contactTurns + 2 : 10));
 
-  // town ごとに、敵(武装・歩兵とも)が先着するまでのターン数と、自軍の最速到着ターン数
-  const foeEtaOf = new Map<Objective, number>();
+  // 敵の占領役(歩兵)が先着するターン数。これより遅い town には送らない
+  // (敵戦闘ユニットの接近は占領そのものを妨げないため、ここでは数えない)
+  const foeCaptureEtaOf = new Map<Objective, number>();
   for (const o of captureObjs) {
     let eta = Infinity;
     for (const e of liveUnits(g, foe)) {
-      if (e.carriedBy) continue;
-      const ed = g.defs[e.kind];
-      if (ed.weapons.length === 0 && !ed.canCapture) continue;
-      eta = Math.min(eta, Math.ceil(distance(e, o.at) / Math.max(1, ed.move)));
+      if (e.carriedBy || !g.defs[e.kind].canCapture) continue;
+      eta = Math.min(eta, Math.ceil(distance(e, o.at) / Math.max(1, g.defs[e.kind].move)));
     }
-    foeEtaOf.set(o, eta);
+    foeCaptureEtaOf.set(o, eta);
   }
 
   interface Pair { inf: Unit; o: Objective; walk: number; ride: number; eta: number; usesTruck: boolean; benefit: number; value: number }
   const pairs: Pair[] = [];
   const bestOurOf = new Map<Objective, number>();
+  const repInfOf = new Map<Objective, Unit>();
+  const driveCostCache = new Map<string, number>();
   for (const o of captureObjs) {
     let bestOur = Infinity;
     for (const inf of infantries) {
+      // 評価窓(10ターン)を大きく超える目標は実経路を引くまでもない
+      const optimistic = Math.ceil(distance(inf, o.at) / Math.max(1, g.defs[inf.kind].move));
+      if (optimistic > VALUE_TURNS + 2) continue;
       const walk = walkEta(g, inf, o.at);
-      const ride = rideEta(g, inf, o.at, carriers);
-      bestOur = Math.min(bestOur, walk, ride);
-      pairs.push({ inf, o, walk, ride, eta: walk, usesTruck: false, benefit: 0, value: 0 });
+      const rideRaw = rideEta(g, inf, o.at, rideCarriers, driveCostCache);
+      // 仮想トラックは生産に1ターンかかる分を加算する
+      const ride = virtualTruck && Number.isFinite(rideRaw) ? rideRaw + 1 : rideRaw;
+      const eta = Math.min(walk, ride);
+      if (eta < bestOur) { bestOur = eta; repInfOf.set(o, inf); }
+      pairs.push({ inf, o, walk, ride, eta, usesTruck: false, benefit: 0, value: 0 });
     }
     bestOurOf.set(o, bestOur);
   }
 
-  // 安全に取れる town: 敵の妨害より margin ターン以上早く着ける town。
-  // 接触がリードタイム圏内に入ったら margin を広げ、際どい拡大から順に畳んでいく
-  const margin = contactTurns <= leadTurns ? 2 : 1;
+  // 先着できる town: 敵の占領役より先に(または同時に)占領を完了できる town
   let viableTowns = 0;
   for (const o of captureObjs) {
-    if ((bestOurOf.get(o) ?? Infinity) + margin <= (foeEtaOf.get(o) ?? Infinity)) viableTowns++;
+    if ((bestOurOf.get(o) ?? Infinity) <= (foeCaptureEtaOf.get(o) ?? Infinity)) viableTowns++;
+  }
+
+  // 護衛の要否(目標ごと)。最速で向かう歩兵を代表にして判定する
+  const escortNeeds = new Map<Objective, boolean>();
+  for (const o of captureObjs) {
+    const rep = repInfOf.get(o);
+    escortNeeds.set(o, rep ? escortNeededFor(g, side, foe, o, rep, bestOurOf.get(o) ?? Infinity) : false);
   }
 
   // 歩兵がまだ1体もいない開幕は、首都から仮想の歩兵で成否と必要台数だけ見積もる
-  // (実ユニットへの割り当ては、歩兵が生産された次のターンから行う)
+  // (実ユニットへの割り当ては、歩兵が生産された次のターンから行う。見積もりは概算で足りる)
   let openingDash = 0;
   if (infantries.length === 0 && capTile) {
     const infKind = Object.keys(g.defs).find((k) => g.defs[k].canCapture);
@@ -227,7 +405,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
       for (const o of captureObjs) {
         const d = distance(capTile, o.at);
         const walk = Math.ceil(d / im);
-        if (walk + margin > (foeEtaOf.get(o) ?? Infinity)) continue;
+        if (walk > (foeCaptureEtaOf.get(o) ?? Infinity)) continue;
         openingViable++;
         if (truckMove > 0) {
           // 生産に1ターンかかり、その間に歩兵は徒歩で前進する前提の見積もり
@@ -245,7 +423,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   // トラックの配分: 既存分は無料、それを超える分は回収が見込める組から順に。
   // 最初の2台までは最低限の輸送網として回収条件を緩め(トラックは使い回せるため、
   // 最初のダッシュだけで元を取る必要はない)、3台目以降は厳しくする。
-  // 新規購入は、安全に取れる town への組にだけ行う
+  // 新規購入は、敵の占領役より先着できる town への組にだけ行う
   for (const p of pairs) {
     p.benefit = p.ride < p.walk ? townIncome(p.o.town!.population) * (p.walk - p.ride) : 0;
   }
@@ -255,17 +433,29 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
     if (freeTrucks > 0) { p.usesTruck = true; freeTrucks--; }
     else {
       const mul = existingTrucks + newTrucks < 2 ? 1 : paybackMul;
-      const safe = p.ride + margin <= (foeEtaOf.get(p.o) ?? Infinity);
+      const safe = p.ride <= (foeCaptureEtaOf.get(p.o) ?? Infinity);
       if (safe && p.benefit >= truckCost * mul) { p.usesTruck = true; newTrucks++; }
     }
     if (p.usesTruck) p.eta = p.ride;
   }
 
-  // 割り当て: 評価(収入×残り期間)の高い組から、歩兵と town が重ならないよう貪欲に配る。
-  // 敵が先着する town には配らない
+  // 割り当て: 占領価値(収入×残りターン + チェーンの奥行きボーナス)の高い組から、
+  // 歩兵と town が重ならないよう貪欲に配る。複数ルートを同時展開するのが前提で、
+  // 脅威のある town も(敵の占領役が先着しない限り)候補から外さない
+  const chainOf = new Map<Objective, number>();
+  for (const o of captureObjs) {
+    let chain = 0;
+    for (const u of captureObjs) {
+      if (u !== o && distance(o.at, u.at) <= 8) chain += townIncome(u.town!.population);
+    }
+    chainOf.set(o, chain);
+  }
   for (const p of pairs) {
     const income = townIncome(p.o.town!.population);
-    p.value = p.eta <= (foeEtaOf.get(p.o) ?? Infinity) ? income * Math.max(0, horizon - p.eta) : -1;
+    const remaining = Math.max(0, VALUE_TURNS - p.eta);
+    p.value = p.eta <= (foeCaptureEtaOf.get(p.o) ?? Infinity)
+      ? income * remaining + (chainOf.get(p.o) ?? 0) * Math.max(0, remaining - 2) * 0.5
+      : -1;
   }
   pairs.sort((a, b) => b.value - a.value);
   const assignments = new Map<Unit, Objective>();
@@ -280,14 +470,15 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   }
   const dashDemand = infantries.length === 0 ? openingDash : [...chosen.values()].filter((p) => p.usesTruck).length;
 
-  // フェーズ: 安全に取れる town が残っていて、主力同士の接触が始まっていない間は拡大期。
-  // それ以外は戦闘期(生産を戦闘ユニットへ全振りし、方面を絞る)
+  // フェーズ: 先着できる town が残っていて、主力同士の接触が始まっていない間は拡大期。
+  // それ以外は戦闘期(生産を戦闘ユニットへ全振りする)
   const phase: 'expansion' | 'combat' = viableTowns > 0 && contactTurns > 1 ? 'expansion' : 'combat';
   return {
     phase, ahead, ownPower, foePower,
     foeClusters: clusters.length, frontPower,
     contactTurns, leadTurns,
     viableTowns, dashDemand,
-    assignments: phase === 'expansion' ? assignments : new Map(),
+    assignments,
+    escortNeeds,
   };
 }

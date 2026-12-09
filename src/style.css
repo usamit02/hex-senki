@@ -57,6 +57,7 @@ details{font-size:.85rem}
 #ctx .ctx-info{padding:2px 4px 8px;border-bottom:1px solid var(--line);margin-bottom:6px;line-height:1.55}
 #ctx button{display:block;width:100%;text-align:left;border:none;background:transparent;padding:6px 8px;border-radius:5px}
 #ctx button:hover:not(:disabled){background:color-mix(in srgb,var(--ac) 16%,transparent)}
+#unit-tip{position:fixed;z-index:40;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.3);padding:3px 8px;font-size:.85rem;pointer-events:none;white-space:nowrap}
 .unit-row{font-size:.82rem;padding:5px 6px;border-bottom:1px solid var(--line)}
 
 /* 3Dモデル表示層(Phaser の上、ペインの下。操作は受けない) */

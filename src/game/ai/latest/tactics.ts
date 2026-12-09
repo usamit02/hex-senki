@@ -28,8 +28,11 @@ import type { Ctx } from './planner';
  * 5. 交戦圏外でも、孤立した敵(反撃以外に次ターンの報復が届かない敵)への攻撃は
  *    1対1の実数比較で判断する。戦闘機の単独特攻もこの枠組みで扱う。
  *    孤立していなくても、反撃+全敵からの報復が1HP分以下の「損害がほぼない攻撃」
- *    (フリーショット)は実行する。占領役の撃破には、奪えたであろう town の
- *    収入5ターン分を上乗せして評価する(歩兵は素のコストが安く、誰も仕掛けないため)。
+ *    (フリーショット)は実行する。占領がらみの撃破には占領複利利益(収入×10ターン、
+ *    戦略レイヤーと共通の換算レート)を上乗せして評価する: 敵の占領役の撃破は
+ *    「奪えたであろう town の収入10ターン分」、自軍の占領役を次ターンに殺せる
+ *    位置にいる敵の撃破は「守れる占領の収入10ターン分」(歩兵は素のコストが安く、
+ *    占領価値で数えないと誰も仕掛けない/守らないため)。
  * 6. 踏み込みの判断は、戦力・経済力(保有ユニット+占領 town の収入)で優位な側ほど
  *    損失を割り引く。劣位な側には補正を掛けない。
  * 7. ヒット&アウェイ: 突出して孤立したユニットが、その場に留まれば全滅する見込みの
@@ -170,7 +173,8 @@ function predictCounterLoss(g: Game, attacker: Unit, dest: Tile | null, target: 
 }
 
 /**
- * 占領役を撃破する追加価値: その歩兵が奪えたであろう town の収入5ターン分。
+ * 占領役を撃破する追加価値: その歩兵が奪えたであろう town の収入10ターン分
+ * (占領価値の換算レート。2026-12-08 仕様で戦略レイヤーと統一)。
  * 歩兵自体のコストは安く、素の価値計算だけでは誰も仕掛けないため
  */
 function captureDenialPremium(g: Game, target: Unit): number {
@@ -182,14 +186,47 @@ function captureDenialPremium(g: Game, target: Unit): number {
     if (distance(target, t.at) > def.move * 2) continue;
     best = Math.max(best, townIncome(t.population));
   }
-  return best * 5;
+  return best * 10;
+}
+
+/**
+ * 占領がらみの撃破の追加価値(占領複利利益)。captureDenialPremium に加えて、
+ * 自軍の占領役(またはその輸送側)を次ターンに殺せる位置にいる武装した敵の撃破は、
+ * その占領役が狙う town の収入10ターン分を「守れる占領」として上乗せする。
+ * 占領に絡む交戦を、ユニット価格だけの交換より有利に数えるためのもの
+ */
+function occupationPremium(ctx: Ctx, target: Unit): number {
+  const { g, side } = ctx;
+  let premium = captureDenialPremium(g, target);
+  const tdef = g.defs[target.kind];
+  if (tdef.weapons.length === 0) return premium;
+  for (const inf of liveUnits(g, side)) {
+    if (!g.defs[inf.kind].canCapture || inf.hp <= 0) continue;
+    const obj = ctx.occTargets.get(inf);
+    if (!obj?.town) continue;
+    // 搭載中の占領役は輸送側ごと殺されるため、脅威の対象は輸送側で測る
+    const victim = inf.carriedBy ?? inf;
+    const vcat = g.defs[victim.kind].category;
+    let dmg = 0;
+    let range = 0;
+    for (const w of tdef.weapons) {
+      if ((w.vs?.[vcat] ?? 0) <= 0) continue;
+      range = Math.max(range, w.range);
+      dmg = Math.max(dmg, calcDamage(g, target, victim, w));
+    }
+    if (dmg < victim.hp) continue; // 殺せない脅威は占領を止めない
+    if (distance(target, victim) > tdef.move + range) continue; // 次ターンに届かない
+    premium = Math.max(premium, townIncome(obj.town.population) * 10);
+  }
+  return premium;
 }
 
 /** 与ダメージ側の戦果(予測)。搭載ユニットへの巻き添えも概算で含める */
-function predictGain(g: Game, target: Unit, dmg: number): number {
+function predictGain(ctx: Ctx, target: Unit, dmg: number): number {
+  const g = ctx.g;
   let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
   if (dmg >= target.hp) {
-    gain += killBonus(g, target.kind) + captureDenialPremium(g, target);
+    gain += killBonus(g, target.kind) + occupationPremium(ctx, target);
     for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind) + killBonus(g, c.kind);
   } else {
     for (const c of cargoList(g, target)) {
@@ -209,12 +246,14 @@ function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): A
   const out: AttackOption[] = [];
   const myTile = tileAt(g, u);
   if (!myTile) return out;
+  // 留まっても失われるユニットは、攻撃先の燃料安全を問わない(落ちるか撃たれるかの二択なら撃つ)
+  const doomed = isDoomed(ctx, deps, u);
   const consider = (dest: Tile | null, cost: number, target: Unit, w: WeaponDef | null): void => {
     if (!w || target.hp <= 0) return;
     const dmg = calcDamage(g, u, target, w);
     const opt: AttackOption = {
       attacker: u, dest, cost, target, dmg,
-      gain: predictGain(g, target, dmg),
+      gain: predictGain(ctx, target, dmg),
       counterLoss: predictCounterLoss(g, u, dest, target, dmg),
     };
     const prev = out.find((o) => o.target === target);
@@ -248,7 +287,7 @@ function attackOptions(ctx: Ctx, deps: TacticsDeps, u: Unit, targets: Unit[]): A
         const dest = g.tiles.get(k);
         if (!dest || equals(dest, u)) continue;
         if (deps.blocksCapture(g, side, dest)) continue; // 占領用ヘックスは歩兵のために空ける
-        if (!deps.fuelSafeAfter(ctx, u, dest, cost)) continue;
+        if (!doomed && !deps.fuelSafeAfter(ctx, u, dest, cost)) continue;
         for (const t of targets) {
           if (t.hp <= 0) continue;
           consider(dest, cost, t, pickWeaponAfterMove(g, u, t, distance(dest, t)));
@@ -312,9 +351,9 @@ function retaliationBlocked(ctx: Ctx, deps: TacticsDeps, e: Unit, victim: Unit):
  * 戦術エリアの外から到達できる敵も含める。各敵は最良の標的を1回だけ攻撃し、
  * 同じユニットへの過剰な撃破は数えない(仮想HPで管理する)。
  */
-function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): number {
+function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): { total: number; killPart: number } {
   const { g, foe } = ctx;
-  if (participants.length === 0) return 0;
+  if (participants.length === 0) return { total: 0, killPart: 0 };
   const virtualHp = new Map<Unit, number>(participants.map((u) => [u, u.hp]));
   const plays: Array<{ value: number; victim: Unit; dmg: number }> = [];
   for (const e of liveUnits(g, foe)) {
@@ -335,13 +374,17 @@ function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): num
   }
   plays.sort((a, b) => b.value - a.value);
   let loss = 0;
+  let killPart = 0;
   for (const p of plays) {
     const hp = virtualHp.get(p.victim) ?? 0;
     if (hp <= 0) continue;
-    loss += Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
+    const v = Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
+    loss += v;
+    // 撃破されるユニットの喪失分は、優位による損失割り引きの対象から外すために分離する
+    if (p.dmg >= hp) killPart += v;
     virtualHp.set(p.victim, Math.max(0, hp - p.dmg));
   }
-  return loss;
+  return { total: loss, killPart };
 }
 
 /** 陣営の総合力: 保有ユニットのコスト合計 + 占領 town の収入×10(経済力の重み) */
@@ -377,14 +420,14 @@ interface EngagementResult {
 
 interface Buf { actions: AiAction[]; summary: string[] }
 
-/** 攻撃を実エンジンで適用し、実測の戦果・損失を返す */
-function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; loss: number } {
+/** 攻撃を実エンジンで適用し、実測の戦果・損失を返す。killLoss は撃破された自軍分の喪失 */
+function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; loss: number; killLoss: number } {
   const { g } = ctx;
   const u = opt.attacker;
   const target = opt.target;
   const friendliesBefore = new Map<Unit, number>(liveUnits(g, ctx.side).map((x) => [x, x.hp]));
   const targetBefore = target.hp;
-  const denial = captureDenialPremium(g, target);
+  const denial = occupationPremium(ctx, target);
   const cargoBefore = new Map<Unit, number>(cargoList(g, target).map((c) => [c, c.hp]));
   if (opt.dest && !equals(opt.dest, u)) {
     buf.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(opt.dest) });
@@ -392,6 +435,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   }
   let gain = 0;
   let loss = 0;
+  let killLoss = 0;
   if (target.hp > 0 && canAttackTarget(g, u, target)) {
     buf.actions.push({ type: 'attack', unit: idxOf(g, u), target: idxOf(g, target) });
     attack(g, u, target);
@@ -407,14 +451,15 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
   }
   for (const [x, hp] of friendliesBefore) {
     if (x.hp < hp) {
-      loss += (hp - Math.max(0, x.hp)) * perHp(g, x.kind);
+      const v = (hp - Math.max(0, x.hp)) * perHp(g, x.kind) + (x.hp <= 0 ? killBonus(g, x.kind) : 0);
+      loss += v;
       if (x.hp <= 0) {
-        loss += killBonus(g, x.kind);
+        killLoss += v;
         buf.summary.push(`味方の${g.defs[x.kind].name}が撃破された`);
       }
     }
   }
-  return { gain, loss };
+  return { gain, loss, killLoss };
 }
 
 /**
@@ -438,6 +483,7 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   const participants: Unit[] = [];
   let gain = 0;
   let loss = 0;
+  let killLoss = 0;
   for (let step = 0; step < MAX_ATTACKERS; step++) {
     if (g.over) break;
     const aliveTargets = targets.filter((t) => t.hp > 0);
@@ -455,15 +501,22 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
     const r = applyOption(ctx, best, buf);
     gain += r.gain;
     loss += r.loss;
+    killLoss += r.killLoss;
     used.add(best.attacker);
     participants.push(best.attacker);
     if (Date.now() - t0 > TIME_BUDGET_MS) break;
   }
   if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
-  loss += retaliationLoss(ctx, deps, participants);
+  const ret = retaliationLoss(ctx, deps, participants);
+  loss += ret.total;
+  killLoss += ret.killPart;
   // 踏み込みの判断は、戦力・経済力で優位な側ほどリスクを軽視する(性格の risk でも補正)。
-  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける
-  const net = gain * commander.aggression - (loss * commander.defense) / (commander.risk * advantageFactor(ctx));
+  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける。
+  // ただし割り引きは「損害」までに限る。撃破されるユニットの喪失は、どれだけ優位でも
+  // 割り引かない(戦力で勝っていても、沈む戦闘機の価格は下がらないため)
+  const dmgLoss = loss - killLoss;
+  const net = gain * commander.aggression
+    - (commander.defense / commander.risk) * (dmgLoss / advantageFactor(ctx) + killLoss);
   if (net <= 0) { loadState(g, saved); return null; }
 
   ctx.actions.push(...buf.actions);
@@ -564,6 +617,31 @@ function fullRetaliation(ctx: Ctx, deps: TacticsDeps, u: Unit, dest: Tile | null
 }
 
 /**
+ * その場に留まっても次ターンに確実に失われるユニットか。
+ * 現在地が致命的(脅威が残HP以上)か、航空ユニットが補給なしでは落ちる状態で、
+ * 「脅威が残HP未満 かつ 燃料安全」を満たす移動先(現在地を含む)が1つも無い場合。
+ * こうなったユニットは失われることが確定しているため、損害覚悟の攻撃に価値が出る
+ */
+function isDoomed(ctx: Ctx, deps: TacticsDeps, u: Unit): boolean {
+  const { g, side } = ctx;
+  const myTile = tileAt(g, u);
+  if (!myTile) return false;
+  const threatDoomed = deps.threatAt(g, side, myTile, u.kind) >= u.hp;
+  const fuelDoomed = g.defs[u.kind].domain === 'air' && !deps.fuelSafeAfter(ctx, u, myTile, 0);
+  if (!threatDoomed && !fuelDoomed) return false;
+  // 現在地自体が安全圏なら対象外
+  if (deps.fuelSafeAfter(ctx, u, myTile, 0) && deps.threatAt(g, side, myTile, u.kind) < u.hp) return false;
+  const reach = reachable(g, u);
+  for (const [k, cost] of reach) {
+    const t = g.tiles.get(k);
+    if (!t || equals(t, u)) continue;
+    if (!deps.fuelSafeAfter(ctx, u, t, cost)) continue;
+    if (deps.threatAt(g, side, t, u.kind) < u.hp) return false; // 逃げ切れる先がある
+  }
+  return true;
+}
+
+/**
  * 交戦圏外の戦闘ユニットによる単独攻撃。2つの経路で判断する:
  * - 孤立した敵への攻撃: 反撃+標的自身の報復まで含めた1対1の実数比較
  * - フリーショット: 孤立していなくても、反撃+全敵からの報復が自軍1HP分の価値以下なら
@@ -577,6 +655,7 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
     if (u.acted || u.hp <= 0) continue;
     let best: AttackOption | null = null;
     let bestNet = 0;
+    const doomed = isDoomed(ctx, deps, u);
     for (const opt of attackOptions(ctx, deps, u, foes)) {
       let net = -Infinity;
       if (isIsolatedTarget(ctx, deps, u, opt.dest, opt.target)) {
@@ -604,6 +683,9 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
           net = Math.max(net, opt.gain - totalLoss);
         }
       }
+      // 留まっても確実に失われるユニットは、交換が不利でも攻撃する
+      // (次ターンに撃墜されるか燃料切れで落ちるかの二択なら、被害を与えてから落ちる方が合理的)
+      if (doomed && opt.gain > 0) net = Math.max(net, opt.gain);
       if (net > bestNet) { bestNet = net; best = opt; }
     }
     if (best) {

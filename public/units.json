@@ -120,8 +120,8 @@
           "ammo": 4,
           "sfx": "missile",
           "vs": {
-            "jet": 1.8,
-            "heli": 1.8
+            "jet": 1.5,
+            "heli": 1.5
           }
         },
         {
@@ -300,8 +300,7 @@
           "sfx": "rocket",
           "vs": {
             "tank": 0.5,
-            "heli": 0.5,
-            "jet": 0.3,
+            "heli": 0.2,
             "sam": 0.7,
             "spg": 0.7,
             "infantry": 0.5,
