@@ -15,6 +15,7 @@ export interface AiEntry {
 export const AI_LIST: AiEntry[] = [
   { id: 'latest', name: '最新版AI(歩兵基準・護衛)', supportsStream: true },
   { id: 'claude', name: 'Claude版AI(探索型・敵の応手を読む)', supportsStream: false },
+  { id: 'claude2', name: 'Claude版AI 2(一から作成・開発中)', supportsStream: false },
   { id: 'v29', name: 'v29(逐次実行・単一案)', supportsStream: true },
   { id: 'v28', name: 'v28(複数案・最良選択)', supportsStream: false },
 ];
