@@ -15,7 +15,7 @@ export type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
  * - 戦闘は乱数なしで結果が決まるので、「誰がどこから誰を撃つか」を、実際のダメージ計算で全ての組み合わせから比べ、
  *   得失(与えた損害 - 反撃 - 撃った後に受ける損害の見込み)が最も大きい攻撃から順に実行する(集中砂火・撃破優先・反撃のない攻撃を自然に選ぶ)。
  * - 敵ユニットごとに「次ターンに攻撃が届くマス」を先に求めておき、孤立して各個撃破される位置を避ける。
- * - 主力は1つの目標へまとまって進み、局地の戦力比が低いときは拠点で待つ。
+ * - 主力は1つの目標へまとまって進み(前線より前に出すぎない)、全体でも局地でも小さいときだけ拠点で待つ。
  * - 歩兵は、価値が高く近い town・空港へ向かい、占領して収入と補給拠点を増やす。
  * - 生産は、敵の編成に対して効率の良い種を選び、毎ターン資金を使い切る。
  */
@@ -304,7 +304,7 @@ function needsResupply(g: Game, u: Unit): boolean {
 }
 
 /** u の移動先を選ぶ: 目標へ近づきつつ、敵の攻撃を受けにくく、味方から離れすぎないマス */
-function chooseTile(ctx: Ctx, u: Unit, goal: Cube, rally: Cube | null, safeW: number): Tile {
+function chooseTile(ctx: Ctx, u: Unit, goal: Cube, rally: Cube | null, safeW: number, front = Infinity): Tile {
   const { g } = ctx;
   const reach = reachable(g, u);
   const def = g.defs[u.kind];
@@ -333,6 +333,9 @@ function chooseTile(ctx: Ctx, u: Unit, goal: Cube, rally: Cube | null, safeW: nu
     s -= safeW * exposureValue(ctx, u, t) / Math.max(10, def.cost) * 6;
     if (def.domain === 'ground') s += TERRAINS[t.terrain].defense * 0.25;
     if (rally) s -= Math.max(0, distance(t, rally) - 3) * 0.7;
+    // 前線より前に出すぎない(後ろの部隊が追いつくまで待つ)
+    const over = Number.isFinite(front) ? front - 3 - distance(t, goal) : 0;
+    if (over > 0) s -= over * 1.2;
     if (townAt(g, t)?.owner === ctx.side) s += 0.3;
     if (s > bestScore) { bestScore = s; best = t; }
   }
@@ -433,8 +436,13 @@ function movePhase(ctx: Ctx, fixed?: { at: Cube; name: string }): void {
     const near = objectives.filter((o) => distance(army, o.at) <= HOP_RANGE);
     const pool = near.length > 0 ? near : objectives;
     let bs = -Infinity;
+    // 戦力で勝っているときは、敵の首都に近い目標を優先して、前線を押し上げる
+    const totalFoeS = liveUnits(g, ctx.foe).filter((u) => !u.carriedBy && isCombat(g, u)).reduce((a, u) => a + unitValue(g, u), 0);
+    const totalMineS = combat.reduce((a, u) => a + unitValue(g, u), 0);
+    const pushing = totalFoeS > 0 && totalMineS / totalFoeS >= 1.2 && !!foeCap;
     for (const o of pool) {
-      const sc = o.value / (4 + distance(army, o.at));
+      const progress = pushing ? Math.max(0, 45 - distance(o.at, foeCap!)) * 1.5 : 0;
+      const sc = (o.value + progress) / (4 + distance(army, o.at));
       if (sc > bs) { bs = sc; target = o; }
     }
   } else if (foeCap) target = { at: foeCap, name: '敵首都', value: 300 };
@@ -448,8 +456,12 @@ function movePhase(ctx: Ctx, fixed?: { at: Cube; name: string }): void {
       return foeS <= 0 ? Infinity : mineS / foeS;
     };
     const ahead = near(target.at);
-    const here = near(army);
-    if (here < 0.9 || (ahead < 0.8 && distance(army, target.at) <= 12)) hold = true;
+    const totalFoe = liveUnits(g, ctx.foe).filter(
+      (u) => !u.carriedBy && isCombat(g, u)).reduce((a, u) => a + unitValue(g, u), 0);
+    const totalMine = combat.reduce((a, u) => a + unitValue(g, u), 0);
+    const overall = totalFoe <= 0 ? Infinity : totalMine / totalFoe;
+    // 全体で十分に勝っていれば、進む。目標の周りで敵が明らかに多く、全体でも互角以下のときだけ待つ
+    if (overall < 1.2 && ahead < 0.8 && distance(army, target.at) <= 12) hold = true;
   }
   const rally = hold && army ? nearestOwn(ctx, army, false) ?? army : army;
 
@@ -474,6 +486,9 @@ function movePhase(ctx: Ctx, fixed?: { at: Cube; name: string }): void {
 
   // 行動順: 前線に近い戦闘ユニットから(後ろが前を塞がない)
   const goalFor = target?.at ?? army ?? foeCap ?? pos(mine[0] ?? { x: 0, y: 0, z: 0 });
+  // 前線の位置: 戦闘ユニットのうち、目標に近い方から 25% の位置の距離
+  const dists = combat.map((u) => distance(u, goalFor)).sort((a, b) => a - b);
+  const front = dists.length >= 8 ? dists[Math.floor(dists.length * 0.25)] : Infinity;
   const order = [...mine].sort((a, b) => {
     const ca = g.defs[a.kind].canCapture ? 0 : 1;
     const cb = g.defs[b.kind].canCapture ? 0 : 1;
@@ -521,7 +536,7 @@ function movePhase(ctx: Ctx, fixed?: { at: Cube; name: string }): void {
     }
     // 戦闘ユニット
     const goal = hold ? (rally ?? cur) : goalFor;
-    finishUnit(ctx, u, chooseTile(ctx, u, goal, army, ctx.cmd.defense));
+    finishUnit(ctx, u, chooseTile(ctx, u, goal, null, ctx.cmd.defense, hold ? Infinity : front));
   }
 }
 
