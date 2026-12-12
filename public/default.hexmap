@@ -14730,6 +14730,84 @@
       ]
     }
   ],
+  "airports": [
+    {
+      "name": "芦別空港",
+      "hex_id": 1158
+    },
+    {
+      "name": "新千歳空港",
+      "hex_id": 819
+    },
+    {
+      "name": "新千歳空港",
+      "hex_id": 854
+    },
+    {
+      "name": "札幌飛行場",
+      "hex_id": 555
+    },
+    {
+      "name": "千歳基地",
+      "hex_id": 818
+    },
+    {
+      "name": "JASDF Tobetsu Sub-Base Heliport",
+      "hex_id": 694
+    },
+    {
+      "name": "JGSDF Camp Abira Heliport",
+      "hex_id": 961
+    },
+    {
+      "name": "JGSDF Camp Bibai Heliport",
+      "hex_id": 1018
+    },
+    {
+      "name": "JGSDF Camp Higashichitose Heliport",
+      "hex_id": 889
+    },
+    {
+      "name": "JGSDF Camp Iwamizawa Helipad",
+      "hex_id": 949
+    },
+    {
+      "name": "JGSDF Camp Makomanai Heliport",
+      "hex_id": 559
+    },
+    {
+      "name": "JGSDF Camp Minami-Eniwa Helipad",
+      "hex_id": 744
+    },
+    {
+      "name": "JGSDF Camp Sapporo Heliport",
+      "hex_id": 523
+    },
+    {
+      "name": "JGSDF Camp Shimamatsu Heliport",
+      "hex_id": 742
+    },
+    {
+      "name": "JGSDF Camp Shiraoi Heliport",
+      "hex_id": 499
+    },
+    {
+      "name": "JGSDF Camp Takikawa Heliport",
+      "hex_id": 1045
+    },
+    {
+      "name": "JGSDF Eniwa Exercise Area Heliport",
+      "hex_id": 780
+    },
+    {
+      "name": "JGSDF Vice-Camp Hayakita Heliport",
+      "hex_id": 962
+    }
+  ],
+  "ports": [
+    "name": "苫小牧東港",
+    "hex_id": 894
+  ],
   "towns": [
     {
       "jiscode": "1102",
