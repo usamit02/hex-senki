@@ -140,6 +140,21 @@ function refresh(): void {
   hud.drawMinimap(g, renderer.getViewport(), renderer.worldSize());
 }
 
+let loadingTimer: number | undefined;
+/** 読み込み中表示を出す(マップが描かれるまでの真っ暗な間を埋める) */
+function showLoading(): void {
+  const el = document.getElementById('loading');
+  if (el) el.hidden = false;
+  window.clearTimeout(loadingTimer);
+  // 盤面の描画完了通知が来ない場合の保険
+  loadingTimer = window.setTimeout(hideLoading, 20000);
+}
+function hideLoading(): void {
+  const el = document.getElementById('loading');
+  if (el) el.hidden = true;
+  window.clearTimeout(loadingTimer);
+}
+
 /** ブラウザが手空きになってから実行する(マップ描画の邪魔をしないための後回し用) */
 function runWhenIdle(cb: () => void): void {
   if (typeof window.requestIdleCallback === 'function') {
@@ -160,6 +175,7 @@ function startGame(settings: GameSettings, fresh = false, skipRefresh = false): 
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     hud.showError(`ゲームを開始できませんでした: ${detail}`);
+    hideLoading();
     return false;
   }
   spectating = false;
@@ -249,8 +265,9 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
       // 取得できない場合はダイアログへ回す
     }
   }
-  saveFlowMessage(`このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`);
-  const file = await openHexmapPicker();
+  const needMsg = `このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`;
+  saveFlowMessage(needMsg);
+  const file = await openHexmapPicker('マップファイルを選択', needMsg);
   if (!file) return false;
   try {
     const m = parseHexmap(JSON.parse(await file.text()) as unknown);
@@ -280,6 +297,7 @@ function saveNeedsMapFile(data: SaveData): boolean {
 /** セーブデータからゲームを開始する */
 async function startFromSave(data: SaveData): Promise<boolean> {
   if (!(await ensureSaveMap(data))) return false;
+  showLoading(); // マップ描画が始まるまで表示し、盤面の初回描画で消える
   if (!startGame(data.settings, false, true)) return false;
   if (!game) return false;
   try {
@@ -307,9 +325,46 @@ async function reloadDefaultMap(): Promise<void> {
 
 /**
  * ローカルPCから .hexmap ファイルを選ばせる。選ばれたらその File、
- * キャンセルされたら null を返す
+ * キャンセルされたら null を返す。
+ * ブラウザのファイルダイアログ自体の題名は変更できないため、先に題名付きの
+ * 案内モーダルを出し、「ファイルを選択」のクリックでダイアログを開く
  */
-function openHexmapPicker(): Promise<File | null> {
+function openHexmapPicker(title: string, desc?: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('map-picker');
+    const titleEl = document.getElementById('map-picker-title');
+    const descEl = document.getElementById('map-picker-desc');
+    const openBtn = document.getElementById('map-picker-open') as HTMLButtonElement | null;
+    const cancelBtn = document.getElementById('map-picker-cancel') as HTMLButtonElement | null;
+    if (!modal || !titleEl || !descEl || !openBtn || !cancelBtn) {
+      void openNativeHexmapPicker().then(resolve);
+      return;
+    }
+    titleEl.textContent = title;
+    descEl.textContent = desc ?? '';
+    descEl.hidden = !desc;
+    modal.hidden = false;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') finish(null);
+    };
+    const finish = (file: File | null): void => {
+      modal.hidden = true;
+      window.removeEventListener('keydown', onKey);
+      openBtn.onclick = null;
+      cancelBtn.onclick = null;
+      resolve(file);
+    };
+    window.addEventListener('keydown', onKey);
+    cancelBtn.onclick = () => finish(null);
+    openBtn.onclick = () => {
+      modal.hidden = true;
+      void openNativeHexmapPicker().then(finish);
+    };
+  });
+}
+
+/** ブラウザ標準のファイルダイアログで .hexmap を選ばせる */
+function openNativeHexmapPicker(): Promise<File | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -346,7 +401,8 @@ function openHexmapPicker(): Promise<File | null> {
  * どちらの場合も読み込みが終わってから next を呼ぶ
  */
 function pickHexmapThen(next: () => void): void {
-  void openHexmapPicker().then(async (file) => {
+  void openHexmapPicker('マップファイルを選択（キャンセルで標準マップで開始します）').then(async (file) => {
+    showLoading(); // マップ読み込み〜描画開始まで表示する
     if (file) {
       try {
         mapData = parseHexmap(JSON.parse(await file.text()) as unknown);
@@ -366,8 +422,9 @@ function newGame(): void {
   // まず .hexmap を選ばせ(キャンセル時は default.hexmap)、それから設定画面を開く。
   // ゲーム進行中なら、設定カードの外側クリックでキャンセルして元のゲームへ戻れる
   pickHexmapThen(() => {
+    hideLoading();
     setBgmScreen(true); // 設定画面の間は setting.mp3
-    showSettingsScreen(lastSettings, (s) => startGame(s, true), () => {
+    showSettingsScreen(lastSettings, (s) => { showLoading(); return startGame(s, true); }, () => {
       if (game === null) return false;
       setBgmScreen(false); // キャンセルして元のゲームへ戻る
       return true;
@@ -1007,7 +1064,11 @@ const hud = createHud({
     }
     setBgmScreen(true); // ロード画面の間は setting.mp3
     showSaveScreen(entries, {
-      onLoad: (i) => startFromSave(entries[i].data),
+      onLoad: async (i) => {
+        const ok = await startFromSave(entries[i].data);
+        if (!ok) hideLoading();
+        return ok;
+      },
       onDelete: (i) => deleteSave(i),
       onNewGame: () => newGame(),
       onClose: () => setBgmScreen(false),
@@ -1088,6 +1149,7 @@ renderer.setCameraMoveHandler(() => {
 const inputDeps: InputDeps = { getGame: current, refresh };
 
 const boardCallbacks: BoardCallbacks = {
+  onBoardReady: () => hideLoading(),
   onHexHover: (c, screen) => {
     const u = c ? unitAt(current(), c) : undefined;
     if (!u) { hud.hideUnitTip(); return; }
@@ -1171,8 +1233,13 @@ async function boot(): Promise<void> {
     } else if (entries.length === 1 && !saveNeedsMapFile(entries[0].data)) {
       if (!(await startFromSave(entries[0].data))) startGame(DEFAULT_SETTINGS, true);
     } else {
+      hideLoading();
       showSaveScreen(entries, {
-        onLoad: (i) => startFromSave(listSaves()[i].data),
+        onLoad: async (i) => {
+          const ok = await startFromSave(listSaves()[i].data);
+          if (!ok) hideLoading();
+          return ok;
+        },
         onDelete: (i) => deleteSave(i),
         onNewGame: () => pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)),
       });
@@ -1180,6 +1247,7 @@ async function boot(): Promise<void> {
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     hud.showError(`データの読み込みに失敗しました(${detail})。`);
+    hideLoading();
   }
 }
 
