@@ -19,6 +19,8 @@ export interface BoardCallbacks {
   onHexRightClick(c: Cube | null, screen: { x: number; y: number }): void;
   /** ホバー中のヘックス(マップ外・ドラッグ開始・画面外では null) */
   onHexHover(c: Cube | null, screen: { x: number; y: number }): void;
+  /** start 後の最初の描画が終わったとき(読み込み中表示を消すため) */
+  onBoardReady?(): void;
 }
 
 /** 3Dモデル表示用: ユニットの画面(CSSピクセル)位置と大きさ */
@@ -476,6 +478,7 @@ class BoardScene extends Phaser.Scene {
     this.builtFor = null;
     this.refresh();
     this.fitView();
+    this.game.events.once('postrender', () => boardBridge.cb?.onBoardReady?.());
   }
 
   create(): void {
@@ -613,6 +616,7 @@ class BoardScene extends Phaser.Scene {
 
     this.refresh();
     this.fitView();
+    this.game.events.once('postrender', () => boardBridge.cb?.onBoardReady?.());
   }
 
   fitView(): void {

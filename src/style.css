@@ -96,6 +96,17 @@ button.big{width:100%;padding:10px;font-size:1.05rem}
 #save-screen .save-row{color:#eef2f6}
 #save-screen p{color:#c9d4df}
 #save-error{color:#ffb3b3;background:rgba(200,40,40,.18);border:1px solid rgba(255,120,120,.55);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.5}
+/* マップファイル選択モーダル(セーブ画面より前面) */
+#map-picker{position:fixed;inset:0;z-index:65;background:rgba(8,12,18,.88);display:flex;align-items:center;justify-content:center;padding:24px 12px}
+#map-picker[hidden]{display:none}
+#map-picker .settings-actions{display:flex;gap:10px;margin-top:14px}
+#map-picker .settings-actions button{flex:1;padding:10px;font-size:1rem}
+/* 読み込み中表示(マップが描かれるまでの真っ暗な間を埋める) */
+#loading{position:fixed;inset:0;z-index:70;background:#20262e;display:flex;align-items:center;justify-content:center}
+#loading[hidden]{display:none}
+.loading-box{display:flex;flex-direction:column;align-items:center;gap:16px;color:#eef2f6;font-size:1.05rem}
+.loading-spinner{width:52px;height:52px;border-radius:50%;border:6px solid rgba(255,255,255,.18);border-top-color:#22d3ee;animation:loading-spin .9s linear infinite}
+@keyframes loading-spin{to{transform:rotate(360deg)}}
 .hp-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:7}
 .capture-flag{position:absolute;left:0;top:0;pointer-events:none;will-change:transform;animation:flag-life 2.6s ease-out forwards}
 .capture-flag .flag-grow{transform-box:fill-box;transform-origin:8% 100%;animation:flag-grow .55s cubic-bezier(.2,1.6,.4,1)}
