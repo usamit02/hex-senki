@@ -126,7 +126,7 @@ export function fingerprintMap(map: MapData): string {
   return mapFingerprint(JSON.stringify(slim));
 }
 
-/** storeMapData で保存したマップを読み戻す。無ければ null */
+/** 旧方式で保存したマップ本体を読み戻す。無ければ null */
 export function loadStoredMap(fp: string): MapData | null {
   try {
     const raw = localStorage.getItem(MAP_KEY_PREFIX + fp);

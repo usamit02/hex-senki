@@ -344,6 +344,8 @@ export function createHud(handlers: HudHandlers): Hud {
           const pv: ProducePreview = { ctx2d, scene: null, model: null, angle: Math.random() * Math.PI * 2 };
           previews.set(kind, pv);
           if (def.model) {
+            // プレビューのモデル読み込みはマップ描画の後回しにする
+            const startLoad = (): void => {
             pvLoader.loadAsync(`${import.meta.env.BASE_URL}models/${def.model}_blue.glb`).then((gltf) => {
               if (previews.get(kind) !== pv) return; // 別のゲームの setup で差し替え済み
               if (!pvRenderer) {
@@ -372,6 +374,12 @@ export function createHud(handlers: HudHandlers): Hud {
               pv.model = model;
               startPreviewLoop();
             }).catch(() => drawPreviewFallback(pv, def.short));
+            };
+            if (typeof window.requestIdleCallback === 'function') {
+              window.requestIdleCallback(startLoad, { timeout: 3000 });
+            } else {
+              setTimeout(startLoad, 1500);
+            }
           } else {
             drawPreviewFallback(pv, def.short);
           }
