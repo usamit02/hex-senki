@@ -4,7 +4,7 @@ import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
-import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
+import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, storeMapData, type SaveData } from './game/save';
 import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
@@ -140,7 +140,16 @@ function refresh(): void {
   hud.drawMinimap(g, renderer.getViewport(), renderer.worldSize());
 }
 
-function startGame(settings: GameSettings, fresh = false): boolean {
+/** ブラウザが手空きになってから実行する(マップ描画の邪魔をしないための後回し用) */
+function runWhenIdle(cb: () => void): void {
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(() => cb(), { timeout: 3000 });
+  } else {
+    setTimeout(cb, 1500);
+  }
+}
+
+function startGame(settings: GameSettings, fresh = false, skipRefresh = false): boolean {
   settings = { ...DEFAULT_SETTINGS, ...settings }; // 旧セーブなど新項目が無い設定でも既定値で補う
   lastSettings = settings;
   try {
@@ -169,17 +178,25 @@ function startGame(settings: GameSettings, fresh = false): boolean {
     unlockAudio();
     setVoiceErrorHandler((msg) => hud.showError(msg));
     const started = game;
-    void checkVoicevox(settings.voiceSpeaker, settings.voiceSpeakerAlly).then((reason) => {
-      if (reason && game === started) {
-        hud.showError(`VOICEVOXを使用できません: ${reason}。音声は出ません(字幕ログは動作します)。`);
-      }
+    // 接続確認は合成テストまで行うため重い。マップ描画が終わってから後回しで実行する
+    runWhenIdle(() => {
+      if (game !== started) return;
+      void checkVoicevox(settings.voiceSpeaker, settings.voiceSpeakerAlly).then((reason) => {
+        if (reason && game === started) {
+          hud.showError(`VOICEVOXを使用できません: ${reason}。音声は出ません(字幕ログは動作します)。`);
+        }
+      });
     });
   }
   renderer.start(game, boardCallbacks);
   // 3Dモデルは現代テーマのみ(他テーマは2D駒表示)
   if (settings.theme === 'modern') {
     modelLayer.start(() => game);
-    void modelLayer.loadModels(game.defs);
+    // モデル読み込み(GLB解析+WebGL初期化)はマップ描画の後回しにする
+    const started = game;
+    runWhenIdle(() => {
+      if (game === started && started) void modelLayer.loadModels(started.defs);
+    });
   }
   if (fresh && game) {
     // 新規ゲーム開始時: 自首都のヘックスを選択状態にして、右ペイン(生産)を開く
@@ -189,7 +206,7 @@ function startGame(settings: GameSettings, fresh = false): boolean {
       game.selected = null;
     }
   }
-  refresh();
+  if (!skipRefresh) refresh();
   if (fresh) hud.openPane('right');
   return true;
 }
@@ -220,6 +237,13 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
     return true; // マップ情報のない旧セーブは、現在のマップで読む(従来動作)
   }
   if (fingerprintMap(mapData) === data.mapFp) return true; // 既に同じマップが読み込まれている
+  const stored = loadStoredMap(data.mapFp);
+  if (stored && fingerprintMap(stored) === data.mapFp) {
+    // セーブ時(または前回のファイル選択時)に保存したマップ本体から復元する
+    mapData = stored;
+    mapFileName = data.mapFile ?? 'default.hexmap';
+    return true;
+  }
   if (data.mapFile === 'default.hexmap') {
     try {
       const m = await loadMap();
@@ -243,6 +267,7 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
     }
     mapData = m;
     mapFileName = file.name;
+    storeMapData(m); // 次回からファイル選択なしで読めるようにする
     return true;
   } catch (e) {
     saveFlowMessage(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。読み込みを中止しました。`);
@@ -256,19 +281,21 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
  */
 function saveNeedsMapFile(data: SaveData): boolean {
   if (!data.mapFp) return false;
-  return fingerprintMap(mapData) !== data.mapFp;
+  if (fingerprintMap(mapData) === data.mapFp) return false;
+  return loadStoredMap(data.mapFp) === null;
 }
 
 /** セーブデータからゲームを開始する */
 async function startFromSave(data: SaveData): Promise<boolean> {
   if (!(await ensureSaveMap(data))) return false;
-  if (!startGame(data.settings)) return false;
+  if (!startGame(data.settings, false, true)) return false;
   if (!game) return false;
   try {
     applySave(game, data);
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     saveFlowMessage(`セーブデータを読み込めませんでした: ${detail}`);
+    refresh();
     return false;
   }
   cmdSpeakers.ally = game.allySpeaker ?? game.settings.voiceSpeakerAlly;
