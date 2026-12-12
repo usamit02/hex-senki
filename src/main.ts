@@ -4,7 +4,7 @@ import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
 import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
-import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, storeMapData, type SaveData } from './game/save';
+import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
@@ -237,21 +237,14 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
     return true; // マップ情報のない旧セーブは、現在のマップで読む(従来動作)
   }
   if (fingerprintMap(mapData) === data.mapFp) return true; // 既に同じマップが読み込まれている
-  const stored = loadStoredMap(data.mapFp);
-  if (stored && fingerprintMap(stored) === data.mapFp) {
-    // セーブ時(または前回のファイル選択時)に保存したマップ本体から復元する
-    mapData = stored;
-    mapFileName = data.mapFile ?? 'default.hexmap';
-    return true;
-  }
   if (data.mapFile === 'default.hexmap') {
+    // default マップのセーブは、マップ更新で指紋が変わっていても
+    // 現在の default.hexmap でそのまま読む(ファイル選択は不要)
+    if (mapFileName === 'default.hexmap') return true;
     try {
-      const m = await loadMap();
-      if (fingerprintMap(m) === data.mapFp) {
-        mapData = m;
-        mapFileName = 'default.hexmap';
-        return true;
-      }
+      mapData = await loadMap();
+      mapFileName = 'default.hexmap';
+      return true;
     } catch {
       // 取得できない場合はダイアログへ回す
     }
@@ -267,7 +260,6 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
     }
     mapData = m;
     mapFileName = file.name;
-    storeMapData(m); // 次回からファイル選択なしで読めるようにする
     return true;
   } catch (e) {
     saveFlowMessage(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。読み込みを中止しました。`);
@@ -281,8 +273,8 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
  */
 function saveNeedsMapFile(data: SaveData): boolean {
   if (!data.mapFp) return false;
-  if (fingerprintMap(mapData) === data.mapFp) return false;
-  return loadStoredMap(data.mapFp) === null;
+  if (data.mapFile === 'default.hexmap') return false; // 指紋が違っても現在の default で読む
+  return fingerprintMap(mapData) !== data.mapFp;
 }
 
 /** セーブデータからゲームを開始する */

@@ -126,24 +126,7 @@ export function fingerprintMap(map: MapData): string {
   return mapFingerprint(JSON.stringify(slim));
 }
 
-/**
- * マップ本体(fill ヘックスを除いた形)を localStorage に保存し、フィンガープリントを返す。
- * セーブ読込時にここから復元できれば、.hexmap ファイルの再選択ダイアログが不要になる。
- * 容量不足などで保存できなくても、フィンガープリントだけは返す(読込時にダイアログへ戻る)
- */
-export function storeMapData(map: MapData): string {
-  const slim = { ...map, hexes: map.hexes.filter((h) => h.terrain !== 'fill') };
-  const json = JSON.stringify(slim);
-  const fp = mapFingerprint(json);
-  try {
-    localStorage.setItem(MAP_KEY_PREFIX + fp, json);
-  } catch {
-    // 保存できなくても本処理は続行する
-  }
-  return fp;
-}
-
-/** storeMapData で保存したマップを読み戻す。無ければ null */
+/** 旧方式で保存したマップ本体を読み戻す。無ければ null */
 export function loadStoredMap(fp: string): MapData | null {
   try {
     const raw = localStorage.getItem(MAP_KEY_PREFIX + fp);
@@ -157,9 +140,7 @@ export function loadStoredMap(fp: string): MapData | null {
 /** どのセーブからも参照されていないマップデータを削除する */
 function pruneStoredMaps(): void {
   try {
-    const used = new Set(
-      listSaves().flatMap((e) => [e.data.mapKey, e.data.mapFp]).filter(Boolean),
-    );
+    const used = new Set(listSaves().map((e) => e.data.mapKey).filter(Boolean));
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
       if (k && k.startsWith(MAP_KEY_PREFIX) && !used.has(k.slice(MAP_KEY_PREFIX.length))) {
@@ -171,13 +152,13 @@ function pruneStoredMaps(): void {
   }
 }
 
-/** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップの識別情報(指紋・名前・ファイル名)をセーブに残し、マップ本体も保存する */
+/** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップの識別情報(指紋・名前・ファイル名)だけをセーブに残す */
 export function addSave(g: Game, label: string, map?: MapData, mapFile?: string): boolean {
   const entries = listSaves();
   if (entries.length >= MAX_SAVES) return false;
   const data = makeSaveData(g);
   if (map) {
-    data.mapFp = storeMapData(map);
+    data.mapFp = fingerprintMap(map);
     data.mapName = map.name;
     data.mapFile = mapFile;
   }
