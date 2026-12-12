@@ -5,6 +5,7 @@ import { playTurn as playTurnV28, PERSONALITIES as PERSONALITIES_V28 } from './v
 import { playTurn as playTurnV29, PERSONALITIES as PERSONALITIES_V29 } from './v29/planner';
 import { playTurn as playTurnLatest, PERSONALITIES as PERSONALITIES_LATEST } from './latest/planner';
 import { playTurn as playTurnClaude, PERSONALITIES as PERSONALITIES_CLAUDE } from './claude/planner';
+import { playTurn as playTurnClaude2, PERSONALITIES as PERSONALITIES_CLAUDE2 } from './claude2/planner';
 import { aiEntry } from './registry';
 import type { AiAction, Personality, PlanOptions, PlanResult } from './types';
 import type { Game, Side } from '../types';
@@ -28,6 +29,7 @@ const AI_MODULES: Record<string, AiModule> = {
   v29: { playTurn: playTurnV29, PERSONALITIES: PERSONALITIES_V29 },
   latest: { playTurn: playTurnLatest, PERSONALITIES: PERSONALITIES_LATEST },
   claude: { playTurn: playTurnClaude, PERSONALITIES: PERSONALITIES_CLAUDE },
+  claude2: { playTurn: playTurnClaude2, PERSONALITIES: PERSONALITIES_CLAUDE2 },
 };
 
 let stopRequested = false;
