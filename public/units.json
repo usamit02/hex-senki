@@ -373,8 +373,9 @@
       "domain": "sea",
       "category": "ship",
       "model": "carry",
-      "canCapture": true,
+      "canCapture": false,
       "moveSfx": "ship",
+      "transport": 1,
       "weapons": [
         {
           "name": "ミサイル",
@@ -507,9 +508,9 @@
       "cost": 6000,
       "fuel": 300,
       "domain": "sea",
-      "category": "ship",
+      "category": "sub",
       "model": "submarine",
-      "canCapture": true,
+      "canCapture": false,
       "moveSfx": "ship",
       "weapons": [
         {
