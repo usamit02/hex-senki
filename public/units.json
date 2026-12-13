@@ -260,12 +260,12 @@
           }
         },
         {
-          "name": "ロケット弾",
+          "name": "機関砲",
           "power": 5,
           "minRange": 1,
           "range": 1,
           "ammo": 8,
-          "sfx": "rocket",
+          "sfx": "gun",
           "vs": {
             "infantry": 1.3,
             "tank": 0.9,
@@ -357,6 +357,182 @@
       "isSupply": true,
       "moveSfx": "wheel",
       "weapons": []
+    },
+    "sea_carry": {
+      "name": "空母",
+      "short": "空",
+      "hp": 10,
+      "move": 5,
+      "defense": 2,
+      "cost": 10000,
+      "fuel": 500,
+      "domain": "sea",
+      "category": "ship",
+      "model": "carry",
+      "canCapture": true,
+      "moveSfx": "ship",
+      "weapons": [
+        {
+          "name": "ミサイル",
+          "power": 8,
+          "minRange": 1,
+          "range": 6,
+          "ammo": 4,
+          "sfx": "missile",
+          "vs": {
+            "heli": 1.2,
+            "jet": 1,
+            "ship": 1
+          }
+        },
+        {
+          "name": "機関砲",
+          "power": 5,
+          "minRange": 1,
+          "range": 1,
+          "ammo": -1,
+          "sfx": "gun",
+          "vs": {
+            "heli": 1.2,
+            "infantry": 1.3,
+            "tank": 0.7,
+            "sam": 0.8,
+            "spg": 0.8,
+            "supply": 1,
+            "truck": 1
+          }
+        }
+      ]
+    },
+    "sea_destroyer": {
+      "name": "護衛艦",
+      "short": "護",
+      "hp": 10,
+      "move": 6,
+      "defense": 3,
+      "cost": 8000,
+      "fuel": 400,
+      "domain": "sea",
+      "category": "ship",
+      "model": "destoyer",
+      "canCapture": false,
+      "moveSfx": "ship",
+      "weapons": [
+        {
+          "name": "ミサイル",
+          "power": 8,
+          "minRange": 1,
+          "range": 6,
+          "ammo": 4,
+          "sfx": "missile",
+          "vs": {
+            "heli": 1.2,
+            "jet": 1,
+            "supply": 1,
+            "truck": 1,
+            "ship": 1
+          }
+        },
+        {
+          "name": "機関砲",
+          "power": 5,
+          "minRange": 1,
+          "range": 1,
+          "ammo": -1,
+          "sfx": "gun",
+          "vs": {
+            "heli": 1.2,
+            "infantry": 1.3,
+            "tank": 0.7,
+            "sam": 0.8,
+            "spg": 0.8,
+            "supply": 1,
+            "truck": 1,
+            "ship": 1
+          }
+        },
+        {
+          "name": "砲",
+          "power": 7,
+          "minRange": 1,
+          "range": 1,
+          "ammo": -1,
+          "sfx": "cannon",
+          "vs": {
+            "jet": 0.8,
+            "heli": 1.0,
+            "infantry": 1.3,
+            "tank": 0.7,
+            "sam": 0.8,
+            "spg": 0.8,
+            "supply": 1,
+            "truck": 1,
+            "ship": 1
+          }
+        },
+        {
+          "name": "魚雷",
+          "power": 10,
+          "minRange": 1,
+          "range": 2,
+          "ammo": -1,
+          "sfx": "torpedo",
+          "vs": {
+            "ship": 1
+          }
+        },
+        {
+          "name": "爆雷",
+          "power": 8,
+          "minRange": 1,
+          "range": 1,
+          "ammo": -1,
+          "sfx": "bomb",
+          "vs": {
+            "sub": 1
+          }
+        }
+      ]
+    },
+    "sea_submarine": {
+      "name": "潜水艦",
+      "short": "潜",
+      "hp": 10,
+      "move": 4,
+      "defense": 1,
+      "cost": 6500,
+      "fuel": 300,
+      "domain": "sea",
+      "category": "ship",
+      "model": "submarine",
+      "canCapture": true,
+      "moveSfx": "ship",
+      "weapons": [
+        {
+          "name": "ミサイル",
+          "power": 8,
+          "minRange": 1,
+          "range": 6,
+          "ammo": 4,
+          "sfx": "missile",
+          "vs": {
+            "heli": 1.2,
+            "jet": 1,
+            "ship": 1
+          }
+        },
+        {
+          "name": "魚雷",
+          "power": 10,
+          "minRange": 1,
+          "range": 2,
+          "ammo": -1,
+          "sfx": "torpedo",
+          "vs": {
+            "ship": 1
+          }
+        }
+      ]
     }
   },
   "fantasy": {
