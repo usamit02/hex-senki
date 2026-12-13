@@ -223,7 +223,8 @@
             "sam": 0.8,
             "spg": 0.8,
             "supply": 1,
-            "truck": 1
+            "truck": 1,
+            "ship": 0.6
           }
         }
       ]
@@ -274,7 +275,8 @@
             "sam": 0.9,
             "spg": 0.9,
             "supply": 1,
-            "truck": 1
+            "truck": 1,
+            "ship": 0.6
           }
         }
       ]
@@ -379,7 +381,7 @@
           "power": 8,
           "minRange": 1,
           "range": 6,
-          "ammo": 4,
+          "ammo": 12,
           "sfx": "missile",
           "vs": {
             "heli": 1.2,
@@ -425,7 +427,7 @@
           "power": 8,
           "minRange": 1,
           "range": 6,
-          "ammo": 4,
+          "ammo": 20,
           "sfx": "missile",
           "vs": {
             "heli": 1.2,
@@ -458,7 +460,7 @@
           "power": 7,
           "minRange": 1,
           "range": 1,
-          "ammo": -1,
+          "ammo": 10,
           "sfx": "cannon",
           "vs": {
             "jet": 0.8,
@@ -477,7 +479,7 @@
           "power": 10,
           "minRange": 1,
           "range": 2,
-          "ammo": -1,
+          "ammo": 10,
           "sfx": "torpedo",
           "vs": {
             "ship": 1
@@ -488,7 +490,7 @@
           "power": 8,
           "minRange": 1,
           "range": 1,
-          "ammo": -1,
+          "ammo": 6,
           "sfx": "bomb",
           "vs": {
             "sub": 1
@@ -502,7 +504,7 @@
       "hp": 10,
       "move": 4,
       "defense": 1,
-      "cost": 6500,
+      "cost": 6000,
       "fuel": 300,
       "domain": "sea",
       "category": "ship",
@@ -528,7 +530,7 @@
           "power": 10,
           "minRange": 1,
           "range": 2,
-          "ammo": -1,
+          "ammo": 6,
           "sfx": "torpedo",
           "vs": {
             "ship": 1
