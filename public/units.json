@@ -205,7 +205,8 @@
             "jet": 1,
             "infantry": 0.8,
             "supply": 1,
-            "truck": 1
+            "truck": 1,
+            "ship": 0.8
           }
         },
         {
@@ -256,7 +257,8 @@
             "spg": 1,
             "heli": 0.8,
             "supply": 1.2,
-            "truck": 1.2
+            "truck": 1.2,
+            "ship": 0.6
           }
         },
         {
