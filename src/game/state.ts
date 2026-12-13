@@ -105,18 +105,24 @@ export function resupplyOnOwnedTowns(g: Game, side: Side): void {
     const def = g.defs[u.kind];
     const town = townAt(g, u);
     const airport = airportAt(g, u);
+    const port = portAt(g, u);
     const onOwnedTown = !!town && town.owner === side;
     // town と同一ヘックスの空港は空港として扱わない(town優先)
     const onOwnedAirport = !!airport && !town && airport.owner === side;
-    // 戦闘機は空港でのみ補充。その他の航空(ヘリ等)は town でも空港でも可。地上は town のみ(空港では何も起きない)
-    const canRefill = def.airportOnly
-      ? onOwnedAirport
-      : def.domain === 'air' ? (onOwnedTown || onOwnedAirport) : onOwnedTown;
+    // town と同一ヘックスの港は港として扱わない(town優先、空港と同じ)
+    const onOwnedPort = !!port && !town && port.owner === side;
+    // 戦闘機は空港でのみ補充。その他の航空(ヘリ等)は town でも空港でも可。地上は town のみ(空港では何も起きない)。
+    // 艦船(sea)は港でのみ補給修理できる(town・空港・補給ユニットでは不可)
+    const canRefill = def.domain === 'sea'
+      ? onOwnedPort
+      : def.airportOnly
+        ? onOwnedAirport
+        : def.domain === 'air' ? (onOwnedTown || onOwnedAirport) : onOwnedTown;
     if (!canRefill) continue;
     // 補給の段階制(最難関ルール): village は燃料のみ、town は+弾薬、city と空港は+HP回復まで。
-    // 段階制でない場合は従来どおり全て補充する
+    // 港は人口に関係なく常時フル補充(HP回復は予算の範囲内)。段階制でない場合は従来どおり全て補充する
     let tier = 3;
-    if (g.settings.supplyTiered && onOwnedTown && town) {
+    if (g.settings.supplyTiered && def.domain !== 'sea' && onOwnedTown && town) {
       tier = town.population >= 100000 ? 3 : town.population >= 10000 ? 2 : 1;
     }
     plan.set(u, tier);

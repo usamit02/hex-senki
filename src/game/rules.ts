@@ -12,11 +12,13 @@ export const RIVER_MOVE_COST = 255;
  * 移動コスト。
  * - fill は誰も通行できない
  * - 航空は地形・道路・河川を無視して常に1
+ * - 艦船(sea)は water と港のヘックスのみ移動力1で入れ、それ以外には一切入れない
  * - 地上: 道路と河川の両方があるヘックスは橋で1、道路のみは1、河川のみは255(通行不可)、それ以外は地形コスト
  */
 export function moveCostOf(g: Game, u: Unit, t: Tile): number {
   if (t.terrain === 'fill') return Infinity;
   if (g.defs[u.kind].domain === 'air') return 1;
+  if (g.defs[u.kind].domain === 'sea') return t.terrain === 'water' || t.port ? 1 : Infinity;
   if (t.facility) return 1; // towns・空港のヘックスは河川や水であってもコスト1
   if (t.hasRoad) return 1; // 道路のみ=1、道路+河川=橋で1
   if (t.hasRiver) return RIVER_MOVE_COST;
@@ -50,15 +52,21 @@ export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride
   return best;
 }
 
-/** 移動後に使える武装(射程2以上の武装は移動前しか撃てないため、射程1の武装のみ) */
+/**
+ * 移動後に使える武装。
+ * 射程1の武装は従来どおり。射程2以上でも最小射程1以下の武装(艦船のミサイル・魚雷等)は
+ * 移動後も撃てるが、移動後の射程は1に限る。最小射程2以上の武装(自走砲・対空ミサイル等)は
+ * 移動前しか撃てない。
+ */
 export function pickWeaponAfterMove(g: Game, attacker: Unit, defender: Unit, distOverride?: number): WeaponDef | null {
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
   let best: WeaponDef | null = null;
   let bestScore = 0;
   for (const w of g.defs[attacker.kind].weapons) {
-    if (w.range >= 2) continue;
-    if (dist < w.minRange || dist > w.range) continue;
+    const effRange = w.range >= 2 && w.minRange <= 1 ? 1 : w.range;
+    if (w.range >= 2 && w.minRange > 1) continue;
+    if (dist < w.minRange || dist > effRange) continue;
     if (g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0) continue;
     const score = w.power * weaponVs(w, dCat);
     if (score > bestScore) { bestScore = score; best = w; }
@@ -136,6 +144,8 @@ export function resupplyFromAdjacentSupply(g: Game, u: Unit): boolean {
   if (!g.settings.supply) return false;
   // 戦闘機は補給ユニットからも補給できない(空港でのみ補充・補給できる)
   if (g.defs[u.kind].airportOnly) return false;
+  // 艦船は港でのみ補給修理できる(補給ユニットからは補給できない)
+  if (g.defs[u.kind].domain === 'sea') return false;
   for (const n of neighbors(u)) {
     const t = tileAt(g, n);
     if (!t) continue;
@@ -161,6 +171,8 @@ export function resupplyNeighborsOfSupply(g: Game, supplyUnit: Unit): number {
     if (!other || other.side !== supplyUnit.side || other.hp <= 0) continue;
     // 戦闘機は補給ユニットからも補給できない(空港でのみ補充・補給できる)
     if (g.defs[other.kind].airportOnly) continue;
+    // 艦船は港でのみ補給修理できる(補給ユニットからは補給できない)
+    if (g.defs[other.kind].domain === 'sea') continue;
     const before = JSON.stringify(other.ammo);
     const beforeFuel = other.fuel;
     refillAmmo(g, other);

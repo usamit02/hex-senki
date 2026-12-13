@@ -699,9 +699,9 @@ function threatAt(g: Game, side: Side, at: Cube, kind: string): number {
       // その場から撃てる場合(射程と最小射程の範囲内)
       if (d >= minR && d <= w.range) {
         best = Math.max(best, w.power * vs);
-      } else if (w.range < 2 && d <= ed.move + w.range) {
-        // 移動後に撃てるのは射程1の武装だけ(エンジンの規則)。
-        // 対空ミサイル(射程2〜5)のように移動と発射が両立しない武装は、
+      } else if ((w.range < 2 || minR <= 1) && d <= ed.move + 1) {
+        // 移動後に撃てるのは射程1の武装と、最小射程1以下の長射程武装を射程1で使う場合だけ(エンジンの規則)。
+        // 対空ミサイル(射程2〜5、最小射程2)のように移動と発射が両立しない武装は、
         // 射程の外・最小射程の内側では次ターンの脅威にならない
         best = Math.max(best, w.power * vs);
       }
