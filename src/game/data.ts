@@ -114,6 +114,7 @@ export function parseHexmap(raw: unknown): MapData {
     rivers: obj.rivers ?? [],
     towns: obj.towns ?? [],
     airports: obj.airports ?? [],
+    ports: obj.ports ?? [],
   };
 }
 

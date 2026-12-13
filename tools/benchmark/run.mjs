@@ -118,7 +118,7 @@ function playOneGame(seed) {
   const map = {
     ...mapCfg,
     hexes: hexData.hexes, roads: hexData.roads || [], rivers: hexData.rivers || [],
-    towns: hexData.towns || [], airports: hexData.airports || [],
+    towns: hexData.towns || [], airports: hexData.airports || [], ports: hexData.ports || [],
   };
   const settings = {
     theme, gold: null, incomeMul: 1, maxUnits: 199,

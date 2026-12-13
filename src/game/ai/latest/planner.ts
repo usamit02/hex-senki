@@ -1914,6 +1914,10 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       const t = g.tiles.get(key(a.at));
       if (t) hexKeys.add(key(t));
     }
+    for (const a of g.ports) if (a.owner === side) {
+      const t = g.tiles.get(key(a.at));
+      if (t) hexKeys.add(key(t));
+    }
     let bestTile: Tile | null = null;
     let bestDist = Infinity;
     for (const k of hexKeys) {

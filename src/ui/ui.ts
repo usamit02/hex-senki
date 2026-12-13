@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { canProduce } from '../game/rules';
-import { income, producibleHexKeys } from '../game/state';
+import { hasAirportWithinCapital, hasPortWithinCapital, income, producibleHexKeys } from '../game/state';
 import { SQRT3, key, toPixel } from '../game/hex';
 import { HEX_SIZE } from '../view/render';
 import { normalizeModel } from '../view/render3d';
@@ -112,6 +112,7 @@ export function createHud(handlers: HudHandlers): Hud {
   const ctx = el('ctx');
   const unitTip = el('unit-tip');
   const produceButtons = new Map<string, HTMLButtonElement>();
+  const produceRows = new Map<string, HTMLDivElement>();
 
   endTurn.onclick = handlers.onEndTurn;
   newGame.onclick = handlers.onNewGame;
@@ -319,6 +320,7 @@ export function createHud(handlers: HudHandlers): Hud {
     setup(g) {
       produceBox.replaceChildren();
       produceButtons.clear();
+      produceRows.clear();
       previews.clear();
       for (const [kind, def] of Object.entries(g.defs)) {
         const b = document.createElement('button');
@@ -389,14 +391,15 @@ export function createHud(handlers: HudHandlers): Hud {
       hr.className = 'unit-row';
       hr.textContent = '― ユニット性能 ―';
       produceBox.append(hr);
-      for (const def of Object.values(g.defs)) {
+      for (const [kind, def] of Object.entries(g.defs)) {
         const d = document.createElement('div');
         d.className = 'unit-row';
         const wText = def.weapons.map((w) => `${w.name}(威力${w.power}/射程${w.minRange}〜${w.range}/弾${w.ammo < 0 ? '∞' : w.ammo})`).join(' ');
         d.textContent =
-          `${def.name}(${def.domain === 'air' ? '航空' : '地上'}) HP${def.hp} 移${def.move} 防${def.defense}${wText ? ` ${wText}` : ' 武装なし'}` +
+          `${def.name}(${def.domain === 'air' ? '航空' : def.domain === 'sea' ? '艦船' : '地上'}) HP${def.hp} 移${def.move} 防${def.defense}${wText ? ` ${wText}` : ' 武装なし'}` +
           (def.canCapture ? ' / 占領可' : '') + (def.isSupply ? ' / 補給' : '');
         produceBox.append(d);
+        produceRows.set(kind, d);
       }
     },
     update(g) {
@@ -411,8 +414,21 @@ export function createHud(handlers: HudHandlers): Hud {
         : producible
           ? `生産先: col ${t.col} / row ${t.row}(生産可能)`
           : `選択中: col ${t.col} / row ${t.row}(ここでは生産できません)`;
+      // 首都から5ヘックス以内に港がなければ艦船を、空港がなければ戦闘機(空港タイプ)を生産リストに表示しない
+      const showShips = hasPortWithinCapital(g, 'p');
+      const showJets = hasAirportWithinCapital(g, 'p');
+      const kindVisible = (kind: string): boolean => {
+        const def = g.defs[kind];
+        if (def.domain === 'sea') return showShips;
+        if (def.airportOnly) return showJets;
+        return true;
+      };
       for (const [kind, b] of produceButtons) {
+        b.style.display = kindVisible(kind) ? '' : 'none';
         b.disabled = !(t && canProduce(g, 'p', kind, t));
+      }
+      for (const [kind, d] of produceRows) {
+        d.style.display = kindVisible(kind) ? '' : 'none';
       }
       endTurn.disabled = g.busy || g.over;
       // 部隊表(上ペイン)

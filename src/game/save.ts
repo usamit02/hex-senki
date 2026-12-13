@@ -33,6 +33,7 @@ export interface SaveData {
   }>;
   towns: Array<{ hexId: number; owner: Side | null }>;
   airports?: Array<{ hexId: number; owner: Side | null }>;
+  ports?: Array<{ hexId: number; owner: Side | null }>;
   /** セーブしたときのマップのフィンガープリント(fingerprintMap)。旧セーブには無い */
   mapFp?: string;
   /** セーブしたときのマップのファイル名(ダイアログで選んでもらう際の案内用) */
@@ -97,6 +98,7 @@ export function makeSaveData(g: Game): SaveData {
       }),
     towns: g.towns.map((t) => ({ hexId: t.hexId, owner: t.owner })),
     airports: g.airports.map((a) => ({ hexId: a.hexId, owner: a.owner })),
+    ports: g.ports.map((a) => ({ hexId: a.hexId, owner: a.owner })),
     delegations: (g.delegations ?? []).map((d) => {
       const u = d.unit >= 0 ? g.units[d.unit] : undefined;
       return { unit: u && u.hp > 0 ? (indexOf.get(u) ?? -1) : -1, objectiveKey: d.objectiveKey };
@@ -210,6 +212,10 @@ export function applySave(g: Game, data: SaveData): void {
   for (const sa of data.airports ?? []) {
     const airport = g.airports.find((a) => a.hexId === sa.hexId);
     if (airport) airport.owner = sa.owner;
+  }
+  for (const sa of data.ports ?? []) {
+    const port = g.ports.find((a) => a.hexId === sa.hexId);
+    if (port) port.owner = sa.owner;
   }
   // 師団指定を復元する(保存時の units は生存ユニットのみで、復元後も同じ並びになる)
   g.delegations = (data.delegations ?? []).map((d) => ({

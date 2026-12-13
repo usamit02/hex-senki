@@ -22,8 +22,8 @@ export function validateUnitDefs(defs: UnitDefs): void {
     for (const f of NUMBER_FIELDS) {
       if (!Number.isFinite(def[f])) throw new Error(`ユニット定義: "${id}" の ${f} が数値ではありません`);
     }
-    if (def.domain !== 'ground' && def.domain !== 'air') {
-      throw new Error(`ユニット定義: "${id}" の domain は "ground" か "air" にしてください`);
+    if (def.domain !== 'ground' && def.domain !== 'air' && def.domain !== 'sea') {
+      throw new Error(`ユニット定義: "${id}" の domain は "ground" か "air" か "sea" にしてください`);
     }
     if (typeof def.category !== 'string' || def.category === '') {
       throw new Error(`ユニット定義: "${id}" に category がありません`);

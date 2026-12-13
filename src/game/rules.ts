@@ -1,5 +1,5 @@
 import { distance, equals, key, neighbors, pos, setPos } from './hex';
-import { capitalOf, cheapestCost, liveUnits, producibleHexKeys, refillAmmo, spawn, tileAt, townAt, unitAt } from './state';
+import { PRODUCE_TOWN_RADIUS, capitalOf, cheapestCost, liveUnits, producibleHexKeys, refillAmmo, spawn, tileAt, townAt, unitAt } from './state';
 import { TERRAINS, moveCostFor } from './terrain';
 import type { Cube, Game, Side, Tile, Unit, WeaponDef } from './types';
 
@@ -338,6 +338,13 @@ export function tryCapture(g: Game, u: Unit): string | null {
     checkGameOver(g);
     return `空港「${airport.name}」`;
   }
+  const port = g.ports.find((a) => a.hexId === t.id);
+  if (port && port.owner !== u.side) {
+    port.owner = u.side;
+    g.pendingCapture = { at: { x: t.x, y: t.y, z: t.z }, side: u.side };
+    checkGameOver(g);
+    return `港「${port.name}」`;
+  }
   const town = townAt(g, t);
   if (town && town.owner !== u.side) {
     town.owner = u.side;
@@ -462,15 +469,22 @@ export function canProduce(g: Game, side: Side, kind: string, t: Tile, aiExecuti
   if (unitAt(g, t)) return false;
   if (t.terrain === 'fill') return false;
   // 生産場所のルール:
-  // - 空港タイプ(戦闘機など)は自軍空港のヘックスでのみ生産できる
+  // - 空港タイプ(戦闘機など)は、首都から5ヘックス以内にある自軍空港のヘックスでのみ生産できる
+  // - 艦船(sea)は、首都から5ヘックス以内にある自軍港のヘックスでのみ生産できる
   // - その他の航空ユニット(ヘリ等)は通常の生産範囲に加えて空港でも生産できる
-  // - 地上ユニットは空港では何も起きず、通常の生産範囲のみ
+  // - 地上ユニットは空港・港では何も起きず、通常の生産範囲のみ
+  const cap = capitalOf(g, side);
+  const withinCapital = !!cap && distance(cap, t) <= PRODUCE_TOWN_RADIUS;
   const airport = g.airports.find((a) => a.hexId === t.id);
   // town と同一ヘックスの空港は空港として扱わない(編集アプリでも同一ヘックス不可)
   const atOwnedAirport = t.airport && !townAt(g, t) && airport?.owner === side;
+  const port = g.ports.find((a) => a.hexId === t.id);
+  const atOwnedPort = t.port && !townAt(g, t) && port?.owner === side;
   // 空港タイプ(戦闘機など)は空港以外では生産できない(airport フラグで判定する)
   if (def.airportOnly) {
-    if (!atOwnedAirport) return false;
+    if (!atOwnedAirport || !withinCapital) return false;
+  } else if (def.domain === 'sea') {
+    if (!atOwnedPort || !withinCapital) return false;
   } else if (def.domain === 'air') {
     if (!producibleHexKeys(g, side).has(key(t)) && !atOwnedAirport) return false;
   } else {

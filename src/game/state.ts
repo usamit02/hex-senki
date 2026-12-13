@@ -9,6 +9,7 @@ import {
   type Cube,
   type Game,
   type Airport,
+  type Port,
   type GameSettings,
   type LineData,
   type LineFeature,
@@ -227,6 +228,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
       roadScore: h.road_score,
       riverScore: h.river_score,
       airport: false,
+      port: false,
       facility: false,
       hasRoad: false,
       hasRiver: false,
@@ -289,6 +291,16 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
     airports.push({ name: a.name, hexId: a.hex_id, at: { x: tile.x, y: tile.y, z: tile.z }, col: tile.col, row: tile.row, owner: null });
   }
 
+  // 港: hex.json の ports(編集アプリが書き出す)から構築する。占領の扱いは空港と同じ
+  const ports: Port[] = [];
+  for (const a of map.ports ?? []) {
+    const tile = tilesById.get(a.hex_id);
+    if (!tile) throw new Error(`default.hexmap: ports の "${a.name}" の hex_id=${a.hex_id} が hexes に見つかりません`);
+    tile.port = true;
+    tile.facility = true;
+    ports.push({ name: a.name, hexId: a.hex_id, at: { x: tile.x, y: tile.y, z: tile.z }, col: tile.col, row: tile.row, owner: null });
+  }
+
   // 旧形式 cities(互換): citys が無い場合のみ使う
   if (!map.citys) {
     for (const c of map.cities ?? []) {
@@ -315,7 +327,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
   for (const l of map.rivers) for (const id of l.path) { const t = tilesById.get(id); if (t) t.hasRiver = true; }
 
   const game: Game = {
-    defs, settings, delegations: [], width, height, tiles, tilesById, airports,
+    defs, settings, delegations: [], width, height, tiles, tilesById, airports, ports,
     roads: resolveLines('road', map.roads, tilesById),
     rivers: resolveLines('river', map.rivers, tilesById),
     towns,
@@ -352,6 +364,27 @@ export function airportAt(g: Game, c: Cube): Airport | undefined {
   const t = tileAt(g, c);
   if (!t) return undefined;
   return g.airports.find((a) => a.hexId === t.id);
+}
+
+export function portAt(g: Game, c: Cube): Port | undefined {
+  const t = tileAt(g, c);
+  if (!t) return undefined;
+  return g.ports.find((a) => a.hexId === t.id);
+}
+
+/**
+ * 首都から PRODUCE_TOWN_RADIUS(5)ヘックス以内に、その施設(港/空港)があるか。
+ * 距離はヘックス距離で、首都ヘックス自体(距離0)も含む(占領 towns の判定と同じ)。
+ * 所有は問わない(生産リストの表示判定用。実際に生産できるかは canProduce が所有も含めて判定する)。
+ */
+export function hasPortWithinCapital(g: Game, side: Side): boolean {
+  const cap = capitalOf(g, side);
+  return !!cap && g.ports.some((a) => distance(cap, a.at) <= PRODUCE_TOWN_RADIUS);
+}
+
+export function hasAirportWithinCapital(g: Game, side: Side): boolean {
+  const cap = capitalOf(g, side);
+  return !!cap && g.airports.some((a) => distance(cap, a.at) <= PRODUCE_TOWN_RADIUS);
 }
 
 export function townAt(g: Game, c: Cube): Town | undefined {

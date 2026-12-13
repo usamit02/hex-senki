@@ -9,7 +9,7 @@ export const MAX_MAP_ROWS = 128;
 export const MAX_UNITS_PER_SIDE = 100;
 
 /** ユニットの移動区分: 地上は地形の影響を受け、航空は受けない */
-export type Domain = 'ground' | 'air';
+export type Domain = 'ground' | 'air' | 'sea';
 
 /** 相性(3すくみ等)の区分。テーマごとに異なる文字列で、vs のキーになる */
 export type Category = string;
@@ -188,6 +188,9 @@ export interface AirportData {
   hex_id: number;
 }
 
+/** hex.json の ports 1件分(空港と同じ形式) */
+export type PortData = AirportData;
+
 export interface HexMapData {
   settings?: {
     hex_diameter_km?: number;
@@ -199,6 +202,7 @@ export interface HexMapData {
   rivers?: LineData[];
   towns?: TownData[];
   airports?: AirportData[];
+  ports?: PortData[];
 }
 
 /** map.json の中身(初期配置)。citys は首都にする towns の名前 */
@@ -220,6 +224,7 @@ export interface MapData extends MapConfig {
   rivers: LineData[];
   towns: TownData[];
   airports: AirportData[];
+  ports: PortData[];
 }
 
 /** ゲーム内に取り込んだ空港(hex.json airports 由来)。占領で owner が変わる */
@@ -231,6 +236,9 @@ export interface Airport {
   row: number;
   owner: Side | null;
 }
+
+/** ゲーム内に取り込んだ港(hex.json ports 由来)。占領で owner が変わる(空港と同じ扱い) */
+export type Port = Airport;
 
 export interface City {
   owner: Side | null;
@@ -248,7 +256,9 @@ export interface Tile extends Cube {
   riverScore: number;
   /** 空港のあるヘックスか(hex.json の airports 由来) */
   airport: boolean;
-  /** towns / 空港 のヘックスか(河川・水でも移動コスト1になる) */
+  /** 港のあるヘックスか(hex.json の ports 由来) */
+  port: boolean;
+  /** towns / 空港 / 港 のヘックスか(河川・水でも移動コスト1になる) */
   facility: boolean;
   /** 道路が描かれているか(移動コスト1になる) */
   hasRoad: boolean;
@@ -333,6 +343,7 @@ export interface Game {
   selectedHex: Tile | null;
   reach: Map<string, number> | null;
   airports: Airport[];
+  ports: Port[];
   /** 占領演出待ち(tryCapture が積み、画面側が消費する) */
   pendingCapture: { at: Cube; side: Side } | null;
   /** 右クリック時に左ペインへ固定表示する情報(左クリックで解除) */
