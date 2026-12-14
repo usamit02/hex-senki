@@ -344,9 +344,7 @@
       "canCapture": false,
       "moveSfx": "engine",
       "weapons": [],
-      "transport": {
-        "infantry": 1
-      }
+      "transport":1
     },
     "ground_supply": {
       "name": "補給車",
@@ -377,10 +375,9 @@
       "model": "carrier",
       "canCapture": false,
       "moveSfx": "ship",
-      "transport": {
-        "jet": 1,
-        "heli": 2,
-        "infantry": 4
+      "transport":4,
+      "transports": {
+        "categories" : ["jet","heli"],"capacity": 2  
       },
       "weapons": [
         {
@@ -558,13 +555,9 @@
       "model": "transport",
       "canCapture": false,
       "moveSfx": "ship",
-      "transport": {
-        "tank": 3,
-        "spg": 3,
-        "sam": 3,
-        "truck": 4,
-        "supply": 4,
-        "infantry": 6
+      "transport":6,
+      "transports": {
+        "categories" : ["tank","sam","spg","truck","supply"],"capacity": 3  
       },
       "weapons": []
     },
@@ -581,13 +574,9 @@
       "model": "ferry",
       "canCapture": false,
       "moveSfx": "ship",
-      "transport": {
-        "tank": 1,
-        "spg": 1,
-        "sam": 1,
-        "truck": 2,
-        "supply": 2,
-        "infantry": 4
+      "transport":4,
+      "transports": {
+        "categories" : ["tank","sam","spg","truck","supply"],"capacity": 1  
       },
       "weapons": []
     }
