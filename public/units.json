@@ -378,7 +378,7 @@
       "transport":4,
       "transports": {
         "categories" : ["jet","heli"],"capacity": 2  
-      },
+      }, "transportRefill": true,
       "weapons": [
         {
           "name": "ミサイル",

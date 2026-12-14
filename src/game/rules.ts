@@ -282,6 +282,11 @@ export function canBoard(g: Game, inf: Unit, carrier: Unit): boolean {
 /** 搭乗する。歩兵は盤面から消え、輸送ユニットは行動済みになる */
 export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   if (g.settings.supply) inf.fuel = Math.max(0, inf.fuel - cost);
+  // 空母等は搭乗したユニットの燃料・弾薬をその場で補充する(HPは回復しない)
+  if (g.defs[carrier.kind].transportRefill) {
+    inf.fuel = g.defs[inf.kind].fuel;
+    refillAmmo(g, inf);
+  }
   setPos(inf, carrier);
   inf.carriedBy = carrier;
   inf.moved = true;

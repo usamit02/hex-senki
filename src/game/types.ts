@@ -70,6 +70,8 @@ export interface UnitDef {
   transports?: { categories: string[]; capacity: number };
   /** 乗降は港ヘックスでのみ可能(フェリー)。未指定なら搭乗ユニットが移動可能な地形ならどこでも乗降可 */
   transportPortOnly?: boolean;
+  /** 搭乗したユニットの燃料・弾薬をその場で補充する(空母) */
+  transportRefill?: boolean;
   /** 武装(複数可)。空なら攻撃できない */
   weapons: WeaponDef[];
   /** 移動効果音の種類(sfx.ts のキー) */
