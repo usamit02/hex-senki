@@ -1,5 +1,5 @@
 import { distance, equals, key, neighbors, pos, setPos } from './hex';
-import { PRODUCE_TOWN_RADIUS, capitalOf, cheapestCost, liveUnits, producibleHexKeys, refillAmmo, spawn, tileAt, townAt, unitAt } from './state';
+import { PRODUCE_TOWN_RADIUS, airportAt, capitalOf, cheapestCost, liveUnits, producibleHexKeys, refillAmmo, spawn, tileAt, townAt, unitAt } from './state';
 import { TERRAINS, moveCostFor } from './terrain';
 import type { Cube, Game, Side, Tile, Unit, WeaponDef } from './types';
 
@@ -353,7 +353,9 @@ export function moveUnit(g: Game, u: Unit, t: Tile, cost = 0): void {
  * 2. 燃料がマイナスのユニットは墜落する(搭載ユニットも道連れ)。
  *    爆発アニメーションとメッセージは pendingCrashes 経由で画面側が行う
  * 3. 滞空コストとして、1ターンの燃料消費が少なくとも移動力の半分(端数は切り上げ)に
- *    なるよう差額を消費する。半分以上移動した場合は追加消費なし(移動分と二重に引かない)
+ *    なるよう差額を消費する。半分以上移動した場合は追加消費なし(移動分と二重に引かない)。
+ *    補給できる場所(戦闘機は自軍空港、その他航空は自軍town・空港)にいる場合は
+ *    着陸しているものとして滞空コストはかからない(生産直後も減らない)
  */
 export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
   if (!g.settings.supply) return;
@@ -371,9 +373,18 @@ export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
   if (crashed) checkGameOver(g);
   // 滞空コストは生存したユニットだけが払う。前ターンに移動で使った分は差し引く
   for (const u of liveUnits(g, side)) {
-    if (g.defs[u.kind].domain !== 'air' || u.carriedBy) continue; // 空母等に搭載中は滞空コストなし
-    const due = Math.ceil(g.defs[u.kind].move / 2);
-    u.fuel -= Math.max(0, due - (u.airSpent ?? 0));
+    const def = g.defs[u.kind];
+    if (def.domain !== 'air' || u.carriedBy) continue; // 空母等に搭載中は滞空コストなし
+    // 補給できる場所にいる場合は着陸中として滞空コストなし(townと同一ヘックスの空港は空港として扱わない)
+    const town = townAt(g, u);
+    const airport = airportAt(g, u);
+    const onOwnedTown = !!town && town.owner === side;
+    const onOwnedAirport = !!airport && !town && airport.owner === side;
+    const landed = def.airportOnly ? onOwnedAirport : (onOwnedTown || onOwnedAirport);
+    if (!landed) {
+      const due = Math.ceil(def.move / 2);
+      u.fuel -= Math.max(0, due - (u.airSpent ?? 0));
+    }
     u.airSpent = 0;
   }
 }
