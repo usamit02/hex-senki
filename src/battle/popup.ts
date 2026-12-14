@@ -18,10 +18,10 @@ function sideFlag(side: Unit['side']): string {
   return `<span aria-hidden="true" style="color:${color}">⚑</span>`;
 }
 
-function hpRow(current: number, hpAfter: number): string {
+function hpRow(side: Unit['side'], current: number, hpAfter: number): string {
   const remaining = Math.max(0, hpAfter);
   const damage = Math.max(0, current - remaining);
-  return `<span>${current}</span><span>−</span><span>${damage}</span><span>=</span><span>${remaining}</span>`;
+  return `${sideFlag(side)}<span>${current}</span><span>−</span><span>${damage}</span><span>=</span><span>${remaining}</span>`;
 }
 
 let dialogEl: HTMLDivElement | null = null;
@@ -59,10 +59,10 @@ export function confirmAttack(
       '<div style="font-weight:bold;margin-bottom:8px">' +
       `${sideFlag(a.side)} ${esc(g.defs[a.kind].name)}　vs　${sideFlag(d.side)} ${esc(g.defs[d.kind].name)}` +
       '</div>' +
-      '<div style="display:grid;grid-template-columns:minmax(4ch,max-content) auto minmax(4ch,max-content) auto minmax(4ch,max-content);' +
+      '<div style="display:grid;grid-template-columns:1.5em minmax(4ch,max-content) auto minmax(4ch,max-content) auto minmax(4ch,max-content);' +
       'justify-content:center;align-items:center;text-align:center;font-variant-numeric:tabular-nums;line-height:1.8">' +
-      hpRow(a.hp, f.atkHpAfter) +
-      hpRow(d.hp, f.defHpAfter) +
+      hpRow(a.side, a.hp, f.atkHpAfter) +
+      hpRow(d.side, d.hp, f.defHpAfter) +
       '</div>';
   }
   el.hidden = false;
