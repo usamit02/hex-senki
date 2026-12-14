@@ -13,23 +13,15 @@ export type AttackChoice = 'ok' | 'animation' | 'cancel';
 const esc = (s: string): string =>
   s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-function sideLine(
-  g: Game, u: Unit, target: Unit, weaponName: string | null,
-  damage: number, hpAfter: number, isCounter: boolean,
-): string {
-  const def = g.defs[u.kind];
-  const isShip = g.defs[target.kind].domain === 'sea';
-  const label = isCounter ? '反撃' : '攻撃';
-  if (!weaponName) return `${esc(def.name)}: ${label}なし`;
-  if (isShip) {
-    const after = Math.max(0, hpAfter);
-    return `${isCounter ? '反撃: ' : ''}${esc(def.name)} の ${esc(weaponName)}: ダメージ ${damage}` +
-      `(残HP ${after}/${g.defs[target.kind].hp}${hpAfter <= 0 ? '・沈没' : ''})`;
-  }
-  const kills = Math.max(0, Math.min(target.hp, damage));
-  const rest = Math.max(0, hpAfter);
-  return `${isCounter ? '反撃: ' : ''}${esc(def.name)} の ${esc(weaponName)}: 撃破 ${kills}機(残り ${rest}機` +
-    `${hpAfter <= 0 ? '・全滅' : ''})`;
+function sideFlag(side: Unit['side']): string {
+  const color = side === 'p' ? '#3f8fe0' : '#e0483f';
+  return `<span aria-hidden="true" style="color:${color}">⚑</span>`;
+}
+
+function hpRow(current: number, hpAfter: number): string {
+  const remaining = Math.max(0, hpAfter);
+  const damage = Math.max(0, current - remaining);
+  return `<span>${current}</span><span>−</span><span>${damage}</span><span>=</span><span>${remaining}</span>`;
 }
 
 let dialogEl: HTMLDivElement | null = null;
@@ -46,8 +38,7 @@ function ensureDialog(): HTMLDivElement {
     '<div style="background:#1f2937;color:#f9fafb;border:1px solid #4b5563;' +
     'border-radius:10px;padding:18px 22px;min-width:320px;max-width:90vw;' +
     'box-shadow:0 10px 40px rgba(0,0,0,0.6);font-size:15px;line-height:1.7">' +
-    '<div style="font-weight:bold;margin-bottom:8px">戦闘</div>' +
-    '<div id="battle-confirm-body"></div>' +
+    '<div id="battle-confirm-body" style="text-align:center"></div>' +
     '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">' +
     '<button type="button" data-choice="cancel">キャンセル</button>' +
     '<button type="button" data-choice="ok">OK</button>' +
@@ -65,10 +56,14 @@ export function confirmAttack(
   const body = el.querySelector('#battle-confirm-body');
   if (body) {
     body.innerHTML =
-      sideLine(g, a, d, f.weapon.name, f.damage, f.defHpAfter, false) + '<br>' +
-      (f.counterWeapon
-        ? sideLine(g, d, a, f.counterWeapon.name, f.counterDamage, f.atkHpAfter, true)
-        : `${esc(g.defs[d.kind].name)}: 反撃なし`);
+      '<div style="font-weight:bold;margin-bottom:8px">' +
+      `${sideFlag(a.side)} ${esc(g.defs[a.kind].name)}　vs　${sideFlag(d.side)} ${esc(g.defs[d.kind].name)}` +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:minmax(4ch,max-content) auto minmax(4ch,max-content) auto minmax(4ch,max-content);' +
+      'justify-content:center;align-items:center;text-align:center;font-variant-numeric:tabular-nums;line-height:1.8">' +
+      hpRow(a.hp, f.atkHpAfter) +
+      hpRow(d.hp, f.defHpAfter) +
+      '</div>';
   }
   el.hidden = false;
   el.style.display = 'flex';
