@@ -8,10 +8,12 @@ import type { Cube, Game, Tile, Unit } from '../game/types';
 export interface InputDeps {
   getGame(): Game;
   refresh(): void;
+  /** プレイヤー攻撃の横取り(戦闘シーン確認ポップアップ等)。true を返したら通常の即時攻撃はしない */
+  onAttackRequest?: (attacker: Unit, defender: Unit) => boolean;
 }
 
 /** 左クリックのゲーム操作(Phaser 側から呼ぶ) */
-export function handleHexClick({ getGame, refresh }: InputDeps, h: Cube): void {
+export function handleHexClick({ getGame, refresh, onAttackRequest }: InputDeps, h: Cube): void {
   const g = getGame();
   if (g.over || g.busy) return;
   const t = tileAt(g, h);
@@ -44,6 +46,7 @@ export function handleHexClick({ getGame, refresh }: InputDeps, h: Cube): void {
       return;
     }
     if (u && u.side === 'e' && !sel.acted && inRange(g, sel, u)) {
+      if (onAttackRequest?.(sel, u)) return;
       attack(g, sel, u);
       g.selected = null;
       g.reach = null;

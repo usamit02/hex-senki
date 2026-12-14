@@ -9,11 +9,12 @@ import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
-import { canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
+import { attack, canProduce, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
+import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
-import { bgmSetPhase } from './audio/bgm';
+import { bgmResume, bgmSetPhase, bgmSuspend } from './audio/bgm';
 
 // ---------- BGM の場面切り替え ----------
 // 画面(設定・ロード)を開いている間は setting.mp3、閉じたら現在のターンの曲へ戻す。
@@ -727,7 +728,26 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
             await sleep(120);
           }
         }
+        // 戦闘シーン(CPU戦闘でも既定で再生。下ペインoff・対象外ユニットでは再生しない)。
+        // 予測は実行前に取り、状態反映後にシーンを再生してから次の行動へ進む
+        let battleParams: BattleParams | null = null;
+        if (a.type === 'attack' && isBattleSceneEnabled()) {
+          const atkU = g.units[a.unit];
+          const defU = g.units[a.target];
+          if (atkU && defU && atkU.hp > 0 && defU.hp > 0 && canPlayBattleScene(g, atkU, defU)) {
+            const f = forecastBattle(g, atkU, defU);
+            if (f) battleParams = buildBattleParams(g, atkU, defU, f);
+          }
+        }
         executePlan(g, exec?.side ?? partial.side, [a]);
+        if (battleParams) {
+          g.pendingFx = null; // シーンで見せるため盤面の交戦ポップアップは出さない
+          refresh();
+          await playBattleScene(battleParams, {
+            onStart: () => { bgmSuspend(); stopSpeaking(); },
+            onEnd: () => bgmResume(),
+          });
+        }
         refresh();
         await sleep(ENEMY_STEP_DELAY_MS);
       }
@@ -1146,7 +1166,42 @@ renderer.setCameraMoveHandler(() => {
   if (game) hud.drawMinimap(game, renderer.getViewport(), renderer.worldSize());
 });
 
-const inputDeps: InputDeps = { getGame: current, refresh };
+/**
+ * プレイヤー攻撃の横取り。戦闘シーン対象なら確認ポップアップを出し、
+ * OK／アニメーションで初めて状態へ反映する(キャンセルでは状態不変)。
+ * 下ペインoff・対象外ユニット(歩兵・トラック・補給車等)は従来どおり即時攻撃。
+ */
+function onPlayerAttackRequest(attacker: Unit, defender: Unit): boolean {
+  const g = current();
+  if (!isBattleSceneEnabled() || !canPlayBattleScene(g, attacker, defender)) return false;
+  const f = forecastBattle(g, attacker, defender);
+  if (!f) return false;
+  g.busy = true;
+  void (async () => {
+    try {
+      const choice = await confirmAttack(g, attacker, defender, f);
+      if (choice === 'cancel') return;
+      const params = choice === 'animation' ? buildBattleParams(g, attacker, defender, f) : null;
+      attack(g, attacker, defender);
+      g.selected = null;
+      g.reach = null;
+      if (params) {
+        g.pendingFx = null;
+        refresh();
+        await playBattleScene(params, {
+          onStart: () => { bgmSuspend(); stopSpeaking(); },
+          onEnd: () => bgmResume(),
+        });
+      }
+    } finally {
+      g.busy = false;
+      refresh();
+    }
+  })();
+  return true;
+}
+
+const inputDeps: InputDeps = { getGame: current, refresh, onAttackRequest: onPlayerAttackRequest };
 
 const boardCallbacks: BoardCallbacks = {
   onBoardReady: () => hideLoading(),
@@ -1214,6 +1269,7 @@ const boardCallbacks: BoardCallbacks = {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refresh);
 
 async function boot(): Promise<void> {
+  initBattleSceneToggle();
   setupCommander();
   // ゲーム内の右クリック(情報表示・生産メニュー)と競合するため、ブラウザ既定の右クリックメニューを抑止する
   // (テキスト入力欄の上だけは、貼り付け等のために既定メニューを残す)

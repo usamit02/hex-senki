@@ -123,3 +123,13 @@ export function bgmState(): { enabled: boolean; names: Record<BgmSide, string | 
     },
   };
 }
+
+/** 戦闘シーン用の一時停止。enabled の状態は変えず、現在の曲だけ止める */
+export function bgmSuspend(): void {
+  pauseAll();
+}
+
+/** 戦闘シーン終了後の再開。停止設定(enabled=false)なら鳴らさない */
+export function bgmResume(): void {
+  playCurrent();
+}
