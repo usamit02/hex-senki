@@ -120,6 +120,18 @@ export function createHud(handlers: HudHandlers): Hud {
   el('bld').onclick = () => handlers.onLoad();
   fitView.onclick = handlers.onFitView;
 
+  // 全画面表示(下ペイン): ブラウザの全画面とウィンドウ表示を切り替える
+  const fsBtn = el<HTMLButtonElement>('bfs');
+  const refreshFs = (): void => {
+    fsBtn.textContent = document.fullscreenElement ? 'ウィンドウ表示' : '全画面表示';
+  };
+  fsBtn.onclick = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else void document.documentElement.requestFullscreen().catch(() => undefined);
+  };
+  document.addEventListener('fullscreenchange', refreshFs);
+  refreshFs();
+
   // BGM(下ペイン): 再生/停止の切り替えと、自軍・敵軍それぞれの曲の選択
   const bgmToggle = el<HTMLButtonElement>('bgm-toggle');
   const refreshBgm = (): void => {
@@ -667,6 +679,11 @@ export function createHud(handlers: HudHandlers): Hud {
       for (const airport of g.airports) {
         const p = toPixel(airport.at, HEX_SIZE);
         c.fillStyle = airport.owner === 'p' ? '#3f8fe0' : airport.owner === 'e' ? '#e0483f' : '#bfe9ff';
+        c.fillRect(sx(p.x) - cw / 2 - 1, sy(p.y) - ch / 2 - 1, Math.max(3, cw + 2), Math.max(3, ch + 2));
+      }
+      for (const port of g.ports) {
+        const p = toPixel(port.at, HEX_SIZE);
+        c.fillStyle = port.owner === 'p' ? '#3f8fe0' : port.owner === 'e' ? '#e0483f' : '#57d7e8';
         c.fillRect(sx(p.x) - cw / 2 - 1, sy(p.y) - ch / 2 - 1, Math.max(3, cw + 2), Math.max(3, ch + 2));
       }
       for (const town of g.towns) {

@@ -922,6 +922,14 @@ class BoardScene extends Phaser.Scene {
       }).setOrigin(0.5, 0).setDepth(3);
       this.townLabels.push(label);
     }
+    for (const port of g.ports) {
+      const { x, y } = toPixel(port.at, size);
+      const label = this.add.text(x, y + size * 0.48, port.name, {
+        fontSize: '11px', color: '#7fe0c3',
+        backgroundColor: 'rgba(20,26,34,0.55)', padding: { x: 3, y: 1 },
+      }).setOrigin(0.5, 0).setDepth(3);
+      this.townLabels.push(label);
+    }
     this.labelsVisible = this.cameras.main.zoom >= 0.55;
     for (const t of this.townLabels) t.setVisible(this.labelsVisible);
   }
@@ -1004,6 +1012,30 @@ class BoardScene extends Phaser.Scene {
       gtw.fillRect(x - S * 0.05, y - S * 0.34, S * 0.1, S * 0.42);
       gtw.fillStyle(0x7fc8e8, 1);
       gtw.fillRect(x - S * 0.13, y - S * 0.5, S * 0.26, S * 0.12);
+    }
+    // 港: 錨のアイコンと所有リング(towns・空港と同じ流儀)
+    for (const port of g.ports) {
+      const { x, y } = toPixel(port.at, size);
+      const ring = port.owner === 'p' ? player : port.owner === 'e' ? enemy : NEUTRAL;
+      gtw.lineStyle(4, ring, 1);
+      gtw.strokeCircle(x, y, S * 0.5);
+      // 錨: 暗い下地を太く、白を細く重ねて地形の上でも読めるようにする
+      for (const [w, color] of [[S * 0.15, 0x22303c], [S * 0.08, 0xeaf6ff]] as const) {
+        gtw.lineStyle(w, color, 1);
+        gtw.strokeCircle(x, y - S * 0.33, S * 0.1); // 上部の輪
+        gtw.lineBetween(x, y - S * 0.23, x, y + S * 0.34); // 軸
+        gtw.lineBetween(x - S * 0.19, y - S * 0.07, x + S * 0.19, y - S * 0.07); // 横棒
+        gtw.beginPath(); // 下部の弧
+        gtw.arc(x, y + S * 0.02, S * 0.3, Math.PI * 0.12, Math.PI * 0.88, false);
+        gtw.strokePath();
+      }
+      // 弧の両端の爪
+      gtw.fillStyle(0xeaf6ff, 1);
+      for (const sgn of [-1, 1]) {
+        const ex = x + sgn * S * 0.28;
+        const ey = y + S * 0.13;
+        gtw.fillTriangle(ex, ey - S * 0.16, ex + sgn * S * 0.05, ey + S * 0.05, ex - sgn * S * 0.13, ey + S * 0.02);
+      }
     }
   }
 

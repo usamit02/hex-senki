@@ -122,3 +122,15 @@ export function parseHexmap(raw: unknown): MapData {
 export async function loadMap(): Promise<MapData> {
   return parseHexmap(await fetchJson<unknown>(DEFAULT_HEXMAP_FILE));
 }
+
+/** public/ 以下の .hexmap をパス指定で読む(例: 'map/foo.hexmap') */
+export async function loadMapFile(path: string): Promise<MapData> {
+  return parseHexmap(await fetchJson<unknown>(path));
+}
+
+/** public/map/ に置かれた .hexmap のファイル名一覧(index.json はビルド/開発サーバーが自動生成する) */
+export async function listMapFiles(): Promise<string[]> {
+  const files = await fetchJson<unknown>('map/index.json');
+  if (!Array.isArray(files)) return [];
+  return files.filter((f): f is string => typeof f === 'string' && f.endsWith('.hexmap'));
+}

@@ -3,7 +3,7 @@ import { executePlan } from './game/ai/v29/planner';
 import type { AiAction } from './game/ai/types';
 import { AiWorkerPool } from './game/ai/pool';
 import type { AiThinkRequest } from './game/ai/protocol';
-import { loadMap, loadThemeUnitDefs, parseHexmap } from './game/data';
+import { loadMap, loadMapFile, loadThemeUnitDefs, parseHexmap } from './game/data';
 import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
@@ -13,6 +13,7 @@ import { attack, canProduce, produce, reachable, resupplyFromAdjacentSupply, res
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
+import { showMapList } from './ui/maplist';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
 import { bgmResume, bgmSetPhase, bgmSuspend } from './audio/bgm';
 
@@ -266,6 +267,18 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
       // 取得できない場合はダイアログへ回す
     }
   }
+  if (data.mapFile?.startsWith('map/')) {
+    // public/map/ から開始したセーブは、ファイル名が一致していれば
+    // 指紋を検証せず現在のそのファイルでそのまま読む
+    if (mapFileName === data.mapFile) return true;
+    try {
+      mapData = await loadMapFile(data.mapFile);
+      mapFileName = data.mapFile;
+      return true;
+    } catch {
+      // 取得できない場合はダイアログへ回す
+    }
+  }
   const needMsg = `このセーブはマップ「${data.mapName ?? '不明'}」(ファイル: ${data.mapFile ?? '不明'})で保存されました。その .hexmap ファイルを選んでください。`;
   saveFlowMessage(needMsg);
   const file = await openHexmapPicker('マップファイルを選択', needMsg);
@@ -292,6 +305,7 @@ async function ensureSaveMap(data: SaveData): Promise<boolean> {
 function saveNeedsMapFile(data: SaveData): boolean {
   if (!data.mapFp) return false;
   if (data.mapFile === 'default.hexmap') return false; // 指紋が違っても現在の default で読む
+  if (data.mapFile?.startsWith('map/')) return false; // public/map/ の同名ファイルで読む
   return fingerprintMap(mapData) !== data.mapFp;
 }
 
@@ -344,6 +358,12 @@ function openHexmapPicker(title: string, desc?: string): Promise<File | null> {
     titleEl.textContent = title;
     descEl.textContent = desc ?? '';
     descEl.hidden = !desc;
+    openBtn.textContent = 'ファイルを選択';
+    const listBtn = document.getElementById('map-picker-list');
+    const defaultBtn = document.getElementById('map-picker-default');
+    if (listBtn) listBtn.hidden = true;
+    if (defaultBtn) defaultBtn.hidden = true;
+    cancelBtn.hidden = false;
     modal.hidden = false;
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') finish(null);
@@ -396,23 +416,100 @@ function openNativeHexmapPicker(): Promise<File | null> {
   });
 }
 
+type MapChoice =
+  | { kind: 'file'; file: File }
+  | { kind: 'list'; fileName: string; data: MapData }
+  | { kind: 'default' };
+
 /**
- * 新規ゲームの前に、ローカルPCから .hexmap ファイルを選ばせる。
- * ファイルが選ばれればそれを読み込み、キャンセルされたら default.hexmap を読み込む。
- * どちらの場合も読み込みが終わってから next を呼ぶ
+ * 新規ゲームのマップ選択ポップアップ(題名「マップを選ぶ」)。
+ * 「ファイルから」「一覧から」「標準マップ」の3択で、ファイル選択や一覧を
+ * キャンセル/戻るした場合はこのポップアップへ戻る(Esc は標準マップ扱い)
+ */
+function openMapChooser(): Promise<MapChoice> {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('map-picker');
+    const titleEl = document.getElementById('map-picker-title');
+    const descEl = document.getElementById('map-picker-desc');
+    const openBtn = document.getElementById('map-picker-open') as HTMLButtonElement | null;
+    const listBtn = document.getElementById('map-picker-list') as HTMLButtonElement | null;
+    const defaultBtn = document.getElementById('map-picker-default') as HTMLButtonElement | null;
+    const cancelBtn = document.getElementById('map-picker-cancel') as HTMLButtonElement | null;
+    if (!modal || !titleEl || !descEl || !openBtn || !listBtn || !defaultBtn || !cancelBtn) {
+      resolve({ kind: 'default' });
+      return;
+    }
+    titleEl.textContent = 'マップを選ぶ';
+    descEl.hidden = true;
+    openBtn.textContent = 'ファイルから';
+    openBtn.hidden = false;
+    listBtn.hidden = false;
+    defaultBtn.hidden = false;
+    cancelBtn.hidden = true;
+    modal.hidden = false;
+    const cleanup = (): void => {
+      modal.hidden = true;
+      window.removeEventListener('keydown', onKey);
+      openBtn.onclick = null;
+      listBtn.onclick = null;
+      defaultBtn.onclick = null;
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !modal.hidden) {
+        cleanup();
+        resolve({ kind: 'default' });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    openBtn.onclick = () => {
+      modal.hidden = true;
+      void openNativeHexmapPicker().then((file) => {
+        if (file) {
+          cleanup();
+          resolve({ kind: 'file', file });
+        } else {
+          modal.hidden = false; // キャンセルしたら選択に戻る
+        }
+      });
+    };
+    listBtn.onclick = () => {
+      modal.hidden = true;
+      showMapList(
+        (fileName, data) => {
+          cleanup();
+          resolve({ kind: 'list', fileName, data });
+        },
+        () => { modal.hidden = false; },
+      );
+    };
+    defaultBtn.onclick = () => {
+      cleanup();
+      resolve({ kind: 'default' });
+    };
+  });
+}
+
+/**
+ * 新規ゲームの前にマップを選ばせる(ファイル/一覧/標準マップ)。
+ * どの場合も読み込みが終わってから next を呼ぶ
  */
 function pickHexmapThen(next: () => void): void {
-  void openHexmapPicker('マップファイルを選択（キャンセルで標準マップで開始します）').then(async (file) => {
+  void openMapChooser().then(async (choice) => {
     showLoading(); // マップ読み込み〜描画開始まで表示する
-    if (file) {
+    if (choice.kind === 'file') {
       try {
-        mapData = parseHexmap(JSON.parse(await file.text()) as unknown);
-        mapFileName = file.name;
+        mapData = parseHexmap(JSON.parse(await choice.file.text()) as unknown);
+        mapFileName = choice.file.name;
         next();
         return;
       } catch (e) {
         hud.showError(`.hexmap の読み込みに失敗しました(${e instanceof Error ? e.message : String(e)})。default.hexmap を読み込みます。`);
       }
+    } else if (choice.kind === 'list') {
+      mapData = choice.data;
+      mapFileName = `map/${choice.fileName}`;
+      next();
+      return;
     }
     await reloadDefaultMap();
     next();
