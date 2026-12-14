@@ -15,7 +15,7 @@ import type { Cube, Game, Tile, Unit } from '../game/types';
 export const HEX_SIZE = 30;
 
 export interface BoardCallbacks {
-  onHexClick(c: Cube): void;
+  onHexClick(c: Cube, screen: { x: number; y: number }): void;
   onHexRightClick(c: Cube | null, screen: { x: number; y: number }): void;
   /** ホバー中のヘックス(マップ外・ドラッグ開始・画面外では null) */
   onHexHover(c: Cube | null, screen: { x: number; y: number }): void;
@@ -610,7 +610,10 @@ class BoardScene extends Phaser.Scene {
         const ev = p.event as MouseEvent;
         this.cb.onHexRightClick(exists ? cube : null, { x: ev.clientX ?? p.x, y: ev.clientY ?? p.y });
       } else if (button === 0) {
-        if (exists) this.cb.onHexClick(cube);
+        if (exists) {
+          const ev = p.event as MouseEvent;
+          this.cb.onHexClick(cube, { x: ev.clientX ?? p.x, y: ev.clientY ?? p.y });
+        }
       }
     });
 

@@ -141,7 +141,7 @@ export function inEnemyZoc(g: Game, u: Unit, at: Cube): boolean {
 
 /** 補給ユニットに隣接していれば残弾を全回復する。回復したら true */
 export function resupplyFromAdjacentSupply(g: Game, u: Unit): boolean {
-  if (!g.settings.supply) return false;
+  if (!g.settings.supply || u.carriedBy) return false;
   // 戦闘機は補給ユニットからも補給できない(空港でのみ補充・補給できる)
   if (g.defs[u.kind].airportOnly) return false;
   // 艦船は港でのみ補給修理できる(補給ユニットからは補給できない)
@@ -161,7 +161,7 @@ export function resupplyFromAdjacentSupply(g: Game, u: Unit): boolean {
 
 /** 補給ユニットが行動したら、隣接する全ての自軍ユニット(最大6)へ補給する。補給した数を返す */
 export function resupplyNeighborsOfSupply(g: Game, supplyUnit: Unit): number {
-  if (!g.settings.supply) return 0;
+  if (!g.settings.supply || supplyUnit.carriedBy) return 0;
   if (!g.defs[supplyUnit.kind].isSupply) return 0;
   let count = 0;
   for (const n of neighbors(supplyUnit)) {
@@ -230,16 +230,52 @@ export function cargoOf(g: Game, carrier: Unit): Unit | null {
   return cargoList(g, carrier)[0] ?? null;
 }
 
-/** 歩兵が輸送ユニットに搭乗できるか(輸送側の行動前後は問わない) */
+/**
+ * 搭載枠の判定。transports.categories に一致する兵科は追加枠、
+ * 一致せず占領できるユニットは歩兵枠(transport の数)に入る。どちらでもなければ null。
+ * 枠は互いに独立で、定員もHP判定も枠ごとに数える
+ */
+export function transportSlotOf(
+  g: Game, carrier: Unit, passenger: Unit,
+): { capacity: number; cargo: Unit[] } | null {
+  const carrierDef = g.defs[carrier.kind];
+  const passengerDef = g.defs[passenger.kind];
+  const inExtra = (u: Unit): boolean =>
+    !!carrierDef.transports && carrierDef.transports.categories.includes(g.defs[u.kind].category);
+  if (inExtra(passenger)) {
+    return {
+      capacity: carrierDef.transports!.capacity,
+      cargo: cargoList(g, carrier).filter(inExtra),
+    };
+  }
+  if (passengerDef.canCapture) {
+    return {
+      capacity: carrierDef.transport ?? 0,
+      cargo: cargoList(g, carrier).filter((u) => !inExtra(u)),
+    };
+  }
+  return null;
+}
+
+/**
+ * ユニットが輸送ユニットに搭乗できるか(輸送側の行動前後は問わない)。
+ * 乗降場所の地形判定は呼び出し側(到達範囲・降車先)で行う
+ */
 export function canBoard(g: Game, inf: Unit, carrier: Unit): boolean {
   if (inf.hp <= 0 || inf.carriedBy || inf.acted) return false;
-  if (!g.defs[inf.kind].canCapture) return false; // 搭乗できるのは歩兵のみ
   if (carrier.hp <= 0 || carrier.side !== inf.side) return false;
-  const capacity = g.defs[carrier.kind].transport ?? 0;
-  if (capacity <= 0) return false;
-  if (cargoList(g, carrier).length >= capacity) return false; // 定員(transport の数)まで
-  // 現代戦・戦国では HP は機数・人数を表すため、歩兵より HP の低い輸送ユニットには搭載できない(搭乗時のみ判定)
-  if (isHpCountTheme(g) && carrier.hp < inf.hp) return false;
+  if (cargoList(g, inf).length > 0) return false; // 搭載中のユニットがある輸送ユニットは搭乗できない(入れ子禁止)
+  const slot = transportSlotOf(g, carrier, inf);
+  if (!slot || slot.capacity <= 0) return false;
+  if (slot.cargo.length >= slot.capacity) return false; // その枠の定員まで
+  // フェリー等は港ヘックスでのみ乗降できる
+  if (g.defs[carrier.kind].transportPortOnly && !tileAt(g, carrier)?.port) return false;
+  // 現代戦・戦国では HP は機数・人数を表すため、その枠の搭載合計HPが
+  // 輸送側残HP×枠の定員を越える搭載はできない(搭乗時のみ判定)
+  if (isHpCountTheme(g)) {
+    const cargoHp = slot.cargo.reduce((sum, c) => sum + c.hp, 0);
+    if (cargoHp + inf.hp > carrier.hp * slot.capacity) return false;
+  }
   return true;
 }
 
@@ -256,11 +292,14 @@ export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   g.message = `${g.defs[inf.kind].name}が${g.defs[carrier.kind].name}に搭乗しました。`;
 }
 
-/** 降車する。輸送ユニット・歩兵とも行動済みになる */
-export function disembarkUnit(g: Game, carrier: Unit, t: Tile): boolean {
-  const cargo = cargoOf(g, carrier);
-  if (!cargo) return false;
+/** 降車する(対象未指定なら先頭の搭載ユニット)。輸送ユニット・降車ユニットとも行動済みになる */
+export function disembarkUnit(g: Game, carrier: Unit, t: Tile, target?: Unit): boolean {
+  const cargo = target ?? cargoOf(g, carrier);
+  if (!cargo || cargo.carriedBy !== carrier || cargo.hp <= 0) return false;
   if (unitAt(g, t)) return false;
+  if (moveCostOf(g, cargo, t) >= Infinity) return false; // 降車先は搭乗ユニットが移動可能な地形のみ
+  // フェリー等は港ヘックスでのみ乗降できる
+  if (g.defs[carrier.kind].transportPortOnly && !tileAt(g, carrier)?.port) return false;
   cargo.carriedBy = null;
   setPos(cargo, t);
   cargo.moved = true;
@@ -315,7 +354,7 @@ export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
   if (!g.settings.supply) return;
   let crashed = false;
   for (const u of liveUnits(g, side)) {
-    if (g.defs[u.kind].domain !== 'air') continue;
+    if (g.defs[u.kind].domain !== 'air' || u.carriedBy) continue; // 空母等に搭載中は対象外
     resupplyFromAdjacentSupply(g, u);
     if (u.fuel < 0) {
       g.pendingCrashes.push({ at: pos(u), text: `${sideName(u.side)}の${g.defs[u.kind].name}は燃料切れで墜落した。` });
@@ -327,7 +366,7 @@ export function settleAirUnitsAtTurnStart(g: Game, side: Side): void {
   if (crashed) checkGameOver(g);
   // 滞空コストは生存したユニットだけが払う。前ターンに移動で使った分は差し引く
   for (const u of liveUnits(g, side)) {
-    if (g.defs[u.kind].domain !== 'air') continue;
+    if (g.defs[u.kind].domain !== 'air' || u.carriedBy) continue; // 空母等に搭載中は滞空コストなし
     const due = Math.ceil(g.defs[u.kind].move / 2);
     u.fuel -= Math.max(0, due - (u.airSpent ?? 0));
     u.airSpent = 0;

@@ -1,5 +1,5 @@
-import { distance, key } from '../game/hex';
-import { attack, boardUnit, canBoard, cargoList, cargoOf, confirmUnit, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, undoMove } from '../game/rules';
+import { distance, key, neighbors } from '../game/hex';
+import { attack, boardUnit, canBoard, cargoList, confirmUnit, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, undoMove } from '../game/rules';
 import { income, linesAt, producibleHexKeys, tileAt, townAt, townIncome, unitAt } from '../game/state';
 import { TERRAINS } from '../game/terrain';
 import { getTheme } from '../game/themes';
@@ -10,10 +10,22 @@ export interface InputDeps {
   refresh(): void;
   /** プレイヤー攻撃の横取り(戦闘シーン確認ポップアップ等)。true を返したら通常の即時攻撃はしない */
   onAttackRequest?: (attacker: Unit, defender: Unit) => boolean;
+  /**
+   * 降車候補が複数あるとき(または移動と競合するとき)の選択メニュー。
+   * true を返したらメニューを出したものとして通常処理はしない
+   */
+  onDisembarkRequest?: (
+    carrier: Unit, tile: Tile, candidates: Unit[], canMoveHere: boolean,
+    screen: { x: number; y: number },
+  ) => boolean;
 }
 
 /** 左クリックのゲーム操作(Phaser 側から呼ぶ) */
-export function handleHexClick({ getGame, refresh, onAttackRequest }: InputDeps, h: Cube): void {
+export function handleHexClick(
+  { getGame, refresh, onAttackRequest, onDisembarkRequest }: InputDeps,
+  h: Cube,
+  screen: { x: number; y: number } = { x: 0, y: 0 },
+): void {
   const g = getGame();
   if (g.over || g.busy) return;
   const t = tileAt(g, h);
@@ -53,39 +65,54 @@ export function handleHexClick({ getGame, refresh, onAttackRequest }: InputDeps,
       refresh();
       return;
     }
+    // 降車: 輸送ユニットを選択中に隣の空きヘックスをクリックしたら搭載ユニットを降ろす。
+    // 候補が複数ある場合や、航空機の発艦が輸送側の移動と競合する場合は選択メニューを出す
+    if (!u && distance(sel, t) === 1) {
+      const candidates = cargoList(g, sel).filter((c) => moveCostOf(g, c, t) < Infinity);
+      const canMoveHere = !!g.reach?.has(key(t)) && !sel.moved;
+      if (candidates.length > 0
+        && (candidates.length > 1 || (canMoveHere && candidates.some((c) => g.defs[c.kind].domain === 'air')))) {
+        if (onDisembarkRequest?.(sel, t, candidates, canMoveHere, screen)) return;
+      } else if (candidates.length === 1 && !canMoveHere) {
+        if (disembarkUnit(g, sel, t, candidates[0])) {
+          // まだ搭載ユニットが残っていれば輸送側の選択を維持して続けて降ろせるようにする
+          if (cargoList(g, sel).length > 0) {
+            g.reach = sel.moved ? null : reachable(g, sel);
+          } else {
+            g.selected = null;
+            g.reach = null;
+          }
+          refresh();
+          return;
+        }
+      }
+    }
     if (!u && g.reach?.has(key(t)) && !sel.moved) {
       moveUnit(g, sel, t, g.reach?.get(key(t)) ?? 0);
       g.reach = null;
       refresh();
       return;
     }
-    // 搭乗: 歩兵を選択中に味方の輸送ユニット(トラック・ヘリ)をクリックしたら搭乗する。
-    // 輸送側の行動前後は問わないが、歩兵の移動範囲内であることが条件
+    // 搭乗: ユニットを選択中に味方の輸送ユニットをクリックしたら搭乗する。
+    // 輸送側の行動前後は問わないが、輸送ユニットのヘックスかその隣接ヘックスまで
+    // 移動範囲で届くことが条件(艦船は水上にいるため、陸の車両は海岸から直接乗り込む)
     if (u && u.side === 'p' && canBoard(g, sel, u)) {
       // 輸送ユニットを一時的に盤面から外して到達コストを測る
       const idx = g.units.indexOf(u);
       g.units.splice(idx, 1);
       const reach = reachable(g, sel);
       g.units.splice(idx, 0, u);
-      const cost = reach.get(key(t));
+      let cost = reach.get(key(t));
+      for (const n of neighbors(t)) {
+        const c = reach.get(key(n));
+        if (c !== undefined && (cost === undefined || c < cost)) cost = c;
+      }
       if (cost !== undefined) {
         boardUnit(g, sel, u, cost);
         g.selected = null;
         g.reach = null;
         refresh();
         return;
-      }
-    }
-    // 降車: 輸送ユニットを選択中に、隣の空きヘックスをクリックしたら歩兵を降ろす(輸送側の行動前後は問わない)
-    if (!u) {
-      const cargo = cargoOf(g, sel);
-      if (cargo && distance(sel, t) === 1 && moveCostOf(g, cargo, t) < Infinity) {
-        if (disembarkUnit(g, sel, t)) {
-          g.selected = null;
-          g.reach = null;
-          refresh();
-          return;
-        }
       }
     }
   }
@@ -179,6 +206,15 @@ export function describeUnitCompact(g: Game, u: Unit): string {
       !g.settings.supply || w.ammo < 0 ? '∞' : `${u.ammo[w.name] ?? 0}/${w.ammo}`);
     s += `武装${parts.join(',')}`;
   }
+  const cargos = cargoList(g, u);
+  if (cargos.length > 0) {
+    // 同じ種はまとめて「戦車×2・歩兵×6」の形にする
+    const counts = new Map<string, number>();
+    for (const c of cargos) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+    const parts = [...counts.entries()].map(([kind, n]) =>
+      n > 1 ? `${g.defs[kind].name}×${n}` : g.defs[kind].name);
+    s += ` 搭載:${parts.join('・')}`;
+  }
   return s;
 }
 
@@ -187,8 +223,20 @@ export function describeUnit(g: Game, u: Unit): string {
   const cargos = cargoList(g, u);
   const extra: string[] = [];
   if (u.carriedBy) extra.push(`${g.defs[u.carriedBy.kind].name}に搭乗中`);
-  if (cargos.length > 0) extra.push(`${cargos.map((c) => g.defs[c.kind].name).join('・')}が搭乗中(隣の空きマスをクリックで降車)`);
-  else if (g.defs[u.kind].transport) extra.push(`歩兵を${g.defs[u.kind].transport}体まで搭乗させられる(歩兵がクリック)`);
+  {
+    const def = g.defs[u.kind];
+    const inExtra = (c: Unit): boolean =>
+      !!def.transports && def.transports.categories.includes(g.defs[c.kind].category);
+    const slotLine = (label: string, capacity: number, list: Unit[]): string =>
+      `${label} ${list.length}/${capacity}${list.length > 0 ? `: ${list.map((c) => `${g.defs[c.kind].name}(HP${c.hp})`).join('・')}` : ''}`;
+    const slots: string[] = [];
+    if (def.transports) slots.push(slotLine('指定兵科枠', def.transports.capacity, cargos.filter(inExtra)));
+    if (def.transport) slots.push(slotLine('歩兵枠', def.transport, cargos.filter((c) => !inExtra(c))));
+    if (slots.length > 0) {
+      extra.push(`搭載状況: ${slots.join(' / ')}`);
+      extra.push(`搭載は搭載したいユニットでこのユニットをクリック、降車は隣の空きマスをクリック${def.transportPortOnly ? '(乗降は港のみ)' : ''}`);
+    }
+  }
   const def = g.defs[u.kind];
   const t = tileAt(g, u);
   const theme = getTheme(g.settings.theme);

@@ -102,6 +102,7 @@ export function resupplyOnOwnedTowns(g: Game, side: Side): void {
   // 補給可否と段階(tier)をユニットごとに判定する
   const plan = new Map<Unit, number>();
   for (const u of liveUnits(g, side)) {
+    if (u.carriedBy) continue; // 搭載ユニットは輸送側の補給段階を引き継ぐ(下で判定)
     const def = g.defs[u.kind];
     const town = townAt(g, u);
     const airport = airportAt(g, u);
@@ -126,6 +127,13 @@ export function resupplyOnOwnedTowns(g: Game, side: Side): void {
       tier = town.population >= 100000 ? 3 : town.population >= 10000 ? 2 : 1;
     }
     plan.set(u, tier);
+  }
+  // 搭載ユニットは、輸送側が補給できる場所にいれば同じ段階で補給・修理できる
+  // (港の輸送艦の車両・歩兵、港の空母の航空機など)
+  for (const u of liveUnits(g, side)) {
+    if (!u.carriedBy) continue;
+    const tier = plan.get(u.carriedBy);
+    if (tier !== undefined) plan.set(u, tier);
   }
   // 燃料・弾薬は無料なので順不同で補充する
   for (const [u, tier] of plan) {

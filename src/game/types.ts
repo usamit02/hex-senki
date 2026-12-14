@@ -58,8 +58,18 @@ export interface UnitDef {
   fuel: number;
   /** 空港タイプ: 生産・補充・補給は空港でのみ可能(戦闘機など航空ユニット用) */
   airportOnly?: boolean;
-  /** 輸送ユニット: 搭載できるユニット数(トラック・ヘリは1。将来の輸送船などは2〜10)。0または未指定なら輸送不可 */
+  /**
+   * 輸送ユニットの歩兵枠: 占領できるユニットを搭載できる数(トラック・ヘリは1、輸送艦は6)。
+   * 0または未指定なら歩兵は搭載不可
+   */
   transport?: number;
+  /**
+   * 歩兵枠とは独立した追加の搭載枠。categories の兵科のユニットを capacity まで
+   * 組み合わせ自由で搭載できる(輸送艦の車両枠3、空母の航空枠2など)
+   */
+  transports?: { categories: string[]; capacity: number };
+  /** 乗降は港ヘックスでのみ可能(フェリー)。未指定なら搭乗ユニットが移動可能な地形ならどこでも乗降可 */
+  transportPortOnly?: boolean;
   /** 武装(複数可)。空なら攻撃できない */
   weapons: WeaponDef[];
   /** 移動効果音の種類(sfx.ts のキー) */

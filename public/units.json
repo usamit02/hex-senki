@@ -552,7 +552,7 @@
       "fuel": 200,
       "domain": "sea",
       "category": "ship",
-      "model": "transport",
+      "model": "transport_ship",
       "canCapture": false,
       "moveSfx": "ship",
       "transport":6,
@@ -577,7 +577,7 @@
       "transport":4,
       "transports": {
         "categories" : ["tank","sam","spg","truck","supply"],"capacity": 1  
-      },
+      }, "transportPortOnly": true,
       "weapons": []
     }
   },

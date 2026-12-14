@@ -42,6 +42,14 @@ export function validateUnitDefs(defs: UnitDefs): void {
         throw new Error(`ユニット定義: "${id}" の武装 "${w.name}" の minRange が range より大きくなっています`);
       }
     }
+    if (def.transports !== undefined) {
+      const tr = def.transports;
+      if (!Array.isArray(tr.categories) || tr.categories.length === 0
+        || tr.categories.some((c) => typeof c !== 'string' || c === '')
+        || !Number.isInteger(tr.capacity) || tr.capacity <= 0) {
+        throw new Error(`ユニット定義: "${id}" の transports は { "categories": ["tank", ...], "capacity": 3 } の形にしてください`);
+      }
+    }
     if (typeof def.moveSfx !== 'string' || def.moveSfx === '') {
       throw new Error(`ユニット定義: "${id}" に moveSfx(移動効果音) がありません`);
     }

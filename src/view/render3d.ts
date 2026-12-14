@@ -127,8 +127,12 @@ export class UnitModelLayer {
       } else {
         inst.model.rotation.y += ROTATE_SPEED * dt;
       }
-      // 搭乗中のユニットを先に描き、輸送側をその上に重ねる(輸送側が手前に見える)
-      const cargos = g.units.filter((u) => u.carriedBy === v.unit && u.hp > 0);
+      // 搭乗中のユニットを先に描き、輸送側をその上に重ねる(輸送側が手前に見える)。
+      // ただし艦船(輸送艦・空母・フェリー)は搭載数が多く重ねると見にくいため描かず、
+      // 搭載状況はマウスホバーとユニット情報で確認する
+      const cargos = g.defs[v.unit.kind].domain === 'sea'
+        ? []
+        : g.units.filter((u) => u.carriedBy === v.unit && u.hp > 0);
       cargos.forEach((cargo, i) => {
         seen.add(cargo);
         const cinst = this.instanceFor(g, { unit: cargo, x: v.x, y: v.y, size: v.size });
