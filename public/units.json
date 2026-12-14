@@ -344,7 +344,9 @@
       "canCapture": false,
       "moveSfx": "engine",
       "weapons": [],
-      "transport": 1
+      "transport": {
+        "infantry": 1
+      }
     },
     "ground_supply": {
       "name": "補給車",
@@ -375,7 +377,11 @@
       "model": "carrier",
       "canCapture": false,
       "moveSfx": "ship",
-      "transport": 1,
+      "transport": {
+        "jet": 1,
+        "heli": 2,
+        "infantry": 4
+      },
       "weapons": [
         {
           "name": "ミサイル",
@@ -538,6 +544,52 @@
           }
         }
       ]
+    },
+    "sea_transport": {
+      "name": "輸送艦",
+      "short": "輸",
+      "hp": 10,
+      "move": 4,
+      "defense": 1,
+      "cost": 600,
+      "fuel": 200,
+      "domain": "sea",
+      "category": "ship",
+      "model": "transport",
+      "canCapture": false,
+      "moveSfx": "ship",
+      "transport": {
+        "tank": 3,
+        "spg": 3,
+        "sam": 3,
+        "truck": 4,
+        "supply": 4,
+        "infantry": 6
+      },
+      "weapons": []
+    },
+    "sea_ferry": {
+      "name": "フェリー",
+      "short": "フ",
+      "hp": 10,
+      "move": 5,
+      "defense": 1,
+      "cost": 300,
+      "fuel": 100,
+      "domain": "sea",
+      "category": "ship",
+      "model": "ferry",
+      "canCapture": false,
+      "moveSfx": "ship",
+      "transport": {
+        "tank": 1,
+        "spg": 1,
+        "sam": 1,
+        "truck": 2,
+        "supply": 2,
+        "infantry": 4
+      },
+      "weapons": []
     }
   },
   "fantasy": {
