@@ -532,16 +532,33 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
         + (frontBonusOf.get(p.o) ?? 0) * (remaining / VALUE_TURNS)
       : -1;
   }
-  pairs.sort((a, b) => b.value - a.value);
   const assignments = new Map<Unit, Objective>();
   const chosen = new Map<Unit, Pair>();
   const usedTowns = new Set<Objective>();
-  for (const p of pairs) {
-    if (p.value <= 0) continue;
-    if (assignments.has(p.inf) || usedTowns.has(p.o)) continue;
-    assignments.set(p.inf, p.o);
-    chosen.set(p.inf, p);
-    usedTowns.add(p.o);
+  // 方向分散: 価値の高い方向(大都市が連なる西側など)へ全歩兵が固まると、
+  // 敵脅威の無い反対方向(千葉方面など)の中立 town が何十ターンも手つかずになる。
+  // 既に選んだ目標の近くにある目標は割り引いて評価し、歩兵を複数方向へ配る
+  const chosenAts: Cube[] = [];
+  for (;;) {
+    let best: Pair | null = null;
+    let bestValue = 0;
+    for (const p of pairs) {
+      if (p.value <= 0) continue;
+      if (assignments.has(p.inf) || usedTowns.has(p.o)) continue;
+      let discount = 1;
+      for (const at of chosenAts) {
+        const d = distance(p.o.at, at);
+        if (d <= 5) discount = Math.min(discount, 0.45);
+        else if (d <= 9) discount = Math.min(discount, 0.7);
+      }
+      const v = p.value * discount;
+      if (v > bestValue) { bestValue = v; best = p; }
+    }
+    if (!best) break;
+    assignments.set(best.inf, best.o);
+    chosen.set(best.inf, best);
+    usedTowns.add(best.o);
+    chosenAts.push(best.o.at);
   }
   const dashDemand = infantries.length === 0 ? openingDash : [...chosen.values()].filter((p) => p.usesTruck).length;
 

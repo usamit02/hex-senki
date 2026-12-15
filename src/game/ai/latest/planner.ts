@@ -1514,12 +1514,28 @@ function actOccupation(ctx: Ctx): void {
     if (truck.hp <= 0 || truck.moved) continue;
     if (cargoList(g, truck).length > 0) { actLoadedCarrier(ctx, truck); continue; }
     if (truck.acted) continue; // 空で行動済みのものはやることが無い(搭乗で行動済みになった場合は積荷がある)
-    // 空のトラックは、輸送が必要な歩兵を拾いに行く
-    const target = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy && u.hp > 0 && inScope(u) && needyInfantry(ctx, u))
+    // 損傷した空トラックは修理を最優先する。搭載判定(搭載合計HP≦輸送側残HP×定員)に
+    // より、HPが減ったトラックには満タンの歩兵が乗れないため、修理しないと
+    // 歩兵の周りをうろつくだけで誰も搭乗できない状態が続く
+    if (truck.hp < g.defs[truck.kind].hp) {
+      const myTile = tileAt(g, truck);
+      if (!(myTile && isResupplyHex(g, side, truck, myTile))) {
+        moveTowardResupply(ctx, truck);
+      }
+      // 補給地点にいる場合はその場で待つ(ターン開始時の補給で修理される)
+      if (!truck.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, truck) }); confirmUnit(g, truck); }
+      continue;
+    }
+    // 空のトラックは、輸送が必要で実際に搭乗できる歩兵を拾いに行く
+    const capacity = g.defs[truck.kind].transport ?? 0;
+    const target = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy && u.hp > 0 && inScope(u)
+      && u.hp <= truck.hp * capacity && needyInfantry(ctx, u))
       .sort((a, b) => distance(truck, a) - distance(truck, b))[0];
     if (target) moveTowardPoint(ctx, truck, target, ctx.commander, true);
     else {
-      const obj = nearestCaptureObjective(ctx, truck);
+      // 拾う相手がいなければ、歩兵が向かっている占領目標の方向へ先行する
+      const obj = [...ctx.occTargets.values()].sort((a, b) => distance(truck, a.at) - distance(truck, b.at))[0]
+        ?? nearestCaptureObjective(ctx, truck);
       if (obj) moveTowardPoint(ctx, truck, obj.at, ctx.commander, true);
     }
     if (!truck.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, truck) }); confirmUnit(g, truck); }
@@ -1805,11 +1821,14 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // 補充用より多めに維持する(前線修理拠点の確保も歩兵の仕事のため)。
     // 戦略レイヤーが無い場合は「まだ占領していない拠点の数」から決める(序盤は多め、終盤は少なめ)
     const unownedCount = ctx.objectives.filter((o) => o.kind === 'capture').length;
-    const infantryCapByScale = Math.max(6, Math.min(16, Math.round(g.towns.length / 12)));
+    const infantryCapByScale = Math.max(6, Math.min(18, Math.round(g.towns.length / 10)));
+    // 戦闘期でも、先着できる town が大量に残っている間は歩兵を絞らない。
+    // 歩兵100に対して town 1個の複利利益(収入×10ターン)は数百あり、
+    // 生産場所に空きがある限り増やす方が得になる
     const desiredInfantry = ctx.strategy
       ? ctx.strategy.phase === 'expansion'
         ? Math.max(2, Math.min(infantryCapByScale, Math.ceil(ctx.strategy.viableTowns / 4)))
-        : Math.max(2, Math.min(6, Math.ceil(ctx.strategy.viableTowns / 8)))
+        : Math.max(2, Math.min(infantryCapByScale, Math.ceil(ctx.strategy.viableTowns / 5)))
       : Math.max(2, Math.min(5, 2 + Math.ceil(unownedCount / 10)));
     // 前線形成とのバランス: 歩兵だけ増やして戦闘ユニットが薄いと歩兵を撃破される。
     // 戦闘ユニットが歩兵の1/3に満たない間は歩兵の追加生産を止め、先に戦闘
@@ -1817,10 +1836,11 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // 比率が戻れば同じターン内でも歩兵生産が再開する
     const combatCount = liveUnits(g, side).filter((u) => g.defs[u.kind].weapons.length > 0 && !g.defs[u.kind].canCapture).length;
     const infantryPacingOk = capturers.length < 6 || combatCount * 3 >= capturers.length;
-    // トラックの維持数: 拡大期はダッシュ計画に必要な台数まで(回収見込みの判定は
-    // 戦略レイヤー側で済んでいる)。戦闘期は新規に買わない(主力が薄くなるのを防ぐ)
+    // トラックの維持数: ダッシュ計画に必要な台数まで(回収見込みの判定は
+    // 戦略レイヤー側で済んでいる)。戦闘期も、敵脅威の無い方向への占領ダッシュや
+    // 損傷トラックの代替に要るため、需要がある分は買う(上限6)
     const wantTrucks = ctx.strategy
-      ? ctx.strategy.phase === 'expansion' ? ctx.strategy.dashDemand : 0
+      ? ctx.strategy.phase === 'expansion' ? ctx.strategy.dashDemand : Math.min(6, ctx.strategy.dashDemand)
       : 2;
     const expansion = ctx.strategy?.phase === 'expansion';
     const foeAir = liveUnits(g, ctx.foe).filter((u) => g.defs[u.kind].domain === 'air');
@@ -1915,13 +1935,6 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     const combatTotal = combatKinds.reduce((s, k) => s + countOf(k), 0);
     const kindCap = Math.max(2, Math.ceil(Math.max(1, combatTotal) * 0.4));
     const belowCap = (p: { kind: string }): boolean => g.defs[p.kind].canCapture || p.kind === supplyKind || countOf(p.kind) < kindCap;
-    const pick = prefs.find((p) => belowCap(p) && g.defs[p.kind].cost <= g.gold[side])
-      ?? prefs.find((p) => g.defs[p.kind].cost <= g.gold[side]);
-    if (!pick) return; // 買える候補が無い
-    const kind = pick.kind;
-    const forDiv = pick.div;
-    // 生産ヘックス: 対象師団の目標(なければ首都)に最も近い生産可能ヘックス
-    const target: Cube = forDiv?.objective.at ?? capTile ?? { x: 0, y: 0, z: 0 };
     const hexKeys = new Set<string>(producibleHexKeys(g, side));
     for (const a of g.airports) if (a.owner === side) {
       const t = g.tiles.get(key(a.at));
@@ -1931,15 +1944,35 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       const t = g.tiles.get(key(a.at));
       if (t) hexKeys.add(key(t));
     }
+    // 候補を優先順に試し、生産できるヘックスがある最初の候補を採用する。
+    // 以前は最優先候補(戦闘機・艦船など)に生産場所が無いと生産全体を打ち切っており、
+    // 資金も生産場所も空いているのに何も生産しないターンが発生していた
+    let pick: Pref | null = null;
     let bestTile: Tile | null = null;
-    let bestDist = Infinity;
-    for (const k of hexKeys) {
-      const t = g.tiles.get(k);
-      if (!t || !canProduce(g, side, kind, t)) continue;
-      const d = distance(t, target);
-      if (d < bestDist) { bestDist = d; bestTile = t; }
+    const triedKinds = new Set<string>();
+    for (const pass of [true, false]) {
+      for (const p of prefs) {
+        if (pass && !belowCap(p)) continue;
+        if (g.defs[p.kind].cost > g.gold[side]) continue;
+        if (triedKinds.has(p.kind)) continue;
+        triedKinds.add(p.kind);
+        // 生産ヘックス: 対象師団の目標(なければ首都)に最も近い生産可能ヘックス
+        const target: Cube = p.div?.objective.at ?? capTile ?? { x: 0, y: 0, z: 0 };
+        let cand: Tile | null = null;
+        let bestDist = Infinity;
+        for (const k of hexKeys) {
+          const t = g.tiles.get(k);
+          if (!t || !canProduce(g, side, p.kind, t)) continue;
+          const d = distance(t, target);
+          if (d < bestDist) { bestDist = d; cand = t; }
+        }
+        if (cand) { pick = p; bestTile = cand; break; }
+      }
+      if (pick) break;
     }
-    if (!bestTile) return;
+    if (!pick || !bestTile) return; // 買えて生産場所もある候補が無い
+    const kind = pick.kind;
+    const forDiv = pick.div;
     ctx.actions.push({ type: 'produce', kind, hex: key(bestTile) });
     if (!produce(g, side, kind, bestTile)) return;
     ctx.summary.push(`${g.defs[kind].name}を生産`);
