@@ -1789,7 +1789,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
   const countOf = (kind: string): number => liveUnits(g, side).filter((u) => u.kind === kind).length;
   // 拡大期の先行枠(戦闘ユニット1体)で生産済みかどうか。この呼び出し内だけの状態
   let earlyCombatDone = false;
-  for (let iter = 0; iter < 12; iter++) {
+  for (let iter = 0; iter < 20; iter++) {
     if (liveUnits(g, side).length >= g.settings.maxUnits) return;
     // 欲しい種の優先順位: 先行枠(フェーズで異なる) → 師団の不足(不足の多い師団から)
     // → 補給車 → 対空カウンター(敵航空の半数まで) → 汎用(現在数が少ない種から)
@@ -1797,13 +1797,26 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     const infantryKind = Object.keys(g.defs).find((k) => g.defs[k].canCapture);
     // 占領部隊の相方(トラック)の種
     const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
-    // 歩兵の維持数: 戦略レイヤーがある場合はフェーズで決める。拡大期は取れる town の数だけ
-    // (上限6)、戦闘期は補充用の2だけにして、生産を戦闘ユニットへ全振りする。
+    // 歩兵の維持数: 戦略レイヤーがある場合はフェーズとマップ規模で決める。
+    // town が多い大マップ(tokyo_bay は157)では、先に占領しなければ経済力で負けるため
+    // 歩兵を12体前後まで運用するのが適正で、上限は town 総数に比例させる
+    // (town 12個につき歩兵1体、上限16・下限6)。拡大期は先着できる town の数
+    // (viableTowns)の1/4を目安にし、戦闘期も取れる town が多く残っていれば
+    // 補充用より多めに維持する(前線修理拠点の確保も歩兵の仕事のため)。
     // 戦略レイヤーが無い場合は「まだ占領していない拠点の数」から決める(序盤は多め、終盤は少なめ)
     const unownedCount = ctx.objectives.filter((o) => o.kind === 'capture').length;
+    const infantryCapByScale = Math.max(6, Math.min(16, Math.round(g.towns.length / 12)));
     const desiredInfantry = ctx.strategy
-      ? ctx.strategy.phase === 'expansion' ? Math.max(2, Math.min(6, ctx.strategy.viableTowns)) : 2
+      ? ctx.strategy.phase === 'expansion'
+        ? Math.max(2, Math.min(infantryCapByScale, Math.ceil(ctx.strategy.viableTowns / 4)))
+        : Math.max(2, Math.min(6, Math.ceil(ctx.strategy.viableTowns / 8)))
       : Math.max(2, Math.min(5, 2 + Math.ceil(unownedCount / 10)));
+    // 前線形成とのバランス: 歩兵だけ増やして戦闘ユニットが薄いと歩兵を撃破される。
+    // 戦闘ユニットが歩兵の1/3に満たない間は歩兵の追加生産を止め、先に戦闘
+    // ユニット(師団の不足・汎用)を生産する。生産ループは1体ごとに再評価するので、
+    // 比率が戻れば同じターン内でも歩兵生産が再開する
+    const combatCount = liveUnits(g, side).filter((u) => g.defs[u.kind].weapons.length > 0 && !g.defs[u.kind].canCapture).length;
+    const infantryPacingOk = capturers.length < 6 || combatCount * 3 >= capturers.length;
     // トラックの維持数: 拡大期はダッシュ計画に必要な台数まで(回収見込みの判定は
     // 戦略レイヤー側で済んでいる)。戦闘期は新規に買わない(主力が薄くなるのを防ぐ)
     const wantTrucks = ctx.strategy
@@ -1868,7 +1881,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
         if (firstDef) prefs.push({ ...firstDef, early: true });
         else if (generic.length > 0) prefs.push({ kind: generic[0], div: null, early: true });
       }
-      if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
+      if (infantryKind && capturers.length < desiredInfantry && infantryPacingOk) prefs.push({ kind: infantryKind, div: null });
     } else {
       if (infantryKind && capturers.length < desiredInfantry) prefs.push({ kind: infantryKind, div: null });
       if (truckKind && capturers.length > 0 && countOf(truckKind) < wantTrucks) prefs.push({ kind: truckKind, div: null });

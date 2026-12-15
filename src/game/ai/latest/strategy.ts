@@ -1,4 +1,4 @@
-import { distance, equals, fromOffset, key, neighbors } from '../../hex';
+import { distance, fromOffset, key, neighbors } from '../../hex';
 import { calcDamage, moveCostOf } from '../../rules';
 import { capitalOf, liveUnits, tileAt, townIncome } from '../../state';
 import type { Cube, Game, Side, Tile, Unit } from '../../types';
@@ -24,6 +24,11 @@ import type { Objective } from './planner';
  *   目標の先にさらに town が連なっている方を優先する(チェーンの奥行きボーナス)
  * - フェーズ判定: 拡大期(占領レース)か戦闘期か。敵主力との接触予測ターンが、
  *   生産した戦闘ユニットの前線到着リードタイムを下回ったら戦闘期に移る
+ * - 前線修理拠点: マップが大きいほど生産ユニットの前線到着に時間がかかるため、
+ *   損傷ユニットは前線直後の town・空港で修理復帰させる必要がある。敵占領役と
+ *   ほぼ同時期に届く(前線形成予想地点付近の)town・空港には、経済価値に
+ *   修理拠点としての価値を上乗せし、首都に近い town より優先して占領目標にする
+ *   (2026-12-15)。空港も占領割り当ての対象に含める
  * - 戦況(ahead): ユニット価値+収入×10 で相手を上回るかどうか
  *   (トラックの回収条件の厳しさがこれで変わる)
  */
@@ -76,38 +81,64 @@ function medGroundMove(g: Game): number {
   return Math.max(1, medianOf(moves));
 }
 
-/** 指定ユニットが目標ヘックスへ到達するまでの移動コスト(自種のプロファイルでダイクストラ。
- * planner.ts の travelCost と同じ計算を、戦略レイヤー単独で使えるようここにも持つ) */
-function travelCost(g: Game, mover: Unit, to: Cube): number {
+/** 移動主体ごとの全ヘックス到達コスト。歩兵×town のペアごとに経路を引くと
+ * 大マップ(town 150超・歩兵10体超)で思考時間が膨らむため、主体ごとに1回だけ
+ * 全域ダイクストラを回して使い回す(値はペア計算と同一) */
+type DistCache = Map<Unit, Map<string, number>>;
+function distMapOf(g: Game, mover: Unit, cache: DistCache): Map<string, number> {
+  const hit = cache.get(mover);
+  if (hit) return hit;
   const dist = new Map<string, number>();
-  const pq: Array<[number, Tile]> = [];
   const start = tileAt(g, mover);
-  if (!start) return Infinity;
-  dist.set(key(start), 0);
-  pq.push([0, start]);
-  const goal = tileAt(g, to);
-  if (!goal) return Infinity;
-  while (pq.length) {
-    let bi = 0;
-    for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[bi][0]) bi = i;
-    const [c, t] = pq.splice(bi, 1)[0];
-    if (c > (dist.get(key(t)) ?? Infinity)) continue;
-    if (equals(t, goal)) return c;
-    for (const n of neighbors(t)) {
-      const nt = tileAt(g, n);
-      if (!nt) continue;
-      const step = moveCostOf(g, mover, nt);
-      if (!Number.isFinite(step)) continue;
-      const nc = c + step;
-      if (nc < (dist.get(key(nt)) ?? Infinity)) { dist.set(key(nt), nc); pq.push([nc, nt]); }
+  if (start) {
+    const heap: Array<[number, Tile]> = [[0, start]];
+    dist.set(key(start), 0);
+    const pushHeap = (item: [number, Tile]): void => {
+      heap.push(item);
+      let i = heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p][0] <= heap[i][0]) break;
+        [heap[p], heap[i]] = [heap[i], heap[p]];
+        i = p;
+      }
+    };
+    while (heap.length) {
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = i * 2 + 1;
+          const r = l + 1;
+          let m = i;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === i) break;
+          [heap[m], heap[i]] = [heap[i], heap[m]];
+          i = m;
+        }
+      }
+      const [c, t] = top;
+      if (c > (dist.get(key(t)) ?? Infinity)) continue;
+      for (const n of neighbors(t)) {
+        const nt = tileAt(g, n);
+        if (!nt) continue;
+        const step = moveCostOf(g, mover, nt);
+        if (!Number.isFinite(step)) continue;
+        const nc = c + step;
+        if (nc < (dist.get(key(nt)) ?? Infinity)) { dist.set(key(nt), nc); pushHeap([nc, nt]); }
+      }
     }
   }
-  return dist.get(key(goal)) ?? Infinity;
+  cache.set(mover, dist);
+  return dist;
 }
 
 /** 徒歩で目標へ着くまでのターン数(実経路の移動コストから) */
-function walkEta(g: Game, inf: Unit, at: Cube): number {
-  const cost = travelCost(g, inf, at);
+function walkEta(g: Game, inf: Unit, at: Cube, cache: DistCache): number {
+  const cost = distMapOf(g, inf, cache).get(key(at)) ?? Infinity;
   if (!Number.isFinite(cost)) return Infinity;
   return Math.max(1, Math.ceil(cost / Math.max(1, g.defs[inf.kind].move)));
 }
@@ -118,19 +149,14 @@ function walkEta(g: Game, inf: Unit, at: Cube): number {
  * 駆動側の経路は実移動コストで測り、最後の1ステップ(town へ入る分)は
  * 「隣接から降ろす」分として差し引く
  */
-function rideEta(g: Game, inf: Unit, at: Cube, carriers: Unit[], driveCostCache: Map<string, number>): number {
+function rideEta(g: Game, inf: Unit, at: Cube, carriers: Unit[], cache: DistCache): number {
   const infMove = Math.max(1, g.defs[inf.kind].move);
   const townTile = tileAt(g, at);
   let best = Infinity;
   for (const c of carriers) {
     const cm = Math.max(1, g.defs[c.kind].move);
-    const ck = `${c.x},${c.y},${c.z}|${key(at)}|${c.kind}`;
-    let drive = driveCostCache.get(ck);
-    if (drive === undefined) {
-      const total = travelCost(g, c, at);
-      drive = Number.isFinite(total) && townTile ? Math.max(0, total - moveCostOf(g, c, townTile)) : Infinity;
-      driveCostCache.set(ck, drive);
-    }
+    const total = distMapOf(g, c, cache).get(key(at)) ?? Infinity;
+    const drive = Number.isFinite(total) && townTile ? Math.max(0, total - moveCostOf(g, c, townTile)) : Infinity;
     if (!Number.isFinite(drive)) continue;
     const meet = inf.carriedBy === c ? 0 : Math.ceil(distance(inf, c) / (infMove + cm));
     // 合流に使うターンの間、輸送側も目標方向へ進めるため、その分は駆動コストから差し引く
@@ -169,8 +195,8 @@ function bestDamageVs(g: Game, attacker: Unit, defender: Unit, defenderAt: Cube)
 }
 
 /** mover が target の射撃位置(射程 range 以内)へ到達するターン数(実経路ベース) */
-function arrivalTurn(g: Game, mover: Unit, target: Cube, range: number): number {
-  const cost = travelCost(g, mover, target);
+function arrivalTurn(g: Game, mover: Unit, target: Cube, range: number, cache: DistCache): number {
+  const cost = distMapOf(g, mover, cache).get(key(target)) ?? Infinity;
   if (!Number.isFinite(cost)) return Infinity;
   const d = distance(mover, target);
   const perHex = d > 0 ? cost / d : 0;
@@ -222,7 +248,7 @@ function clustersOf(g: Game, side: Side): Cluster[] {
  * 届く敵がいても、味方戦闘ユニットの反撃で潜った敵を撃破でき、かつ敵の方が
  * 高価なら、その攻撃は敵にとって割に合わないため「護衛は不要(安全)」とみなす
  */
-function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: Unit, eta: number): boolean {
+function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: Unit, eta: number, cache: DistCache): boolean {
   if (!Number.isFinite(eta)) return false;
   // 潜ってくる敵: 占領完了までに射撃位置へ届き、歩兵を殺せるダメージを持つ敵戦闘ユニット
   interface Diver { e: Unit; dmg: number }
@@ -235,7 +261,7 @@ function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: U
     const em = Math.max(1, g.defs[e.kind].move);
     // キューブ距離の楽観見積もりで届かない敵は、実経路を引くまでもなく対象外
     if (Math.ceil(Math.max(0, distance(e, o.at) - range) / em) > eta) continue;
-    if (arrivalTurn(g, e, o.at, range) > eta) continue;
+    if (arrivalTurn(g, e, o.at, range, cache) > eta) continue;
     const dmg = bestDamageVs(g, e, repInf, o.at);
     if (dmg <= 0) continue;
     divers.push({ e, dmg });
@@ -251,7 +277,7 @@ function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: U
     const range = Math.max(0, ...g.defs[f.kind].weapons.map((w) => w.range));
     const fm = Math.max(1, g.defs[f.kind].move);
     if (Math.ceil(Math.max(0, distance(f, o.at) - range) / fm) > eta + 1) continue;
-    if (arrivalTurn(g, f, o.at, range) > eta + 1) continue;
+    if (arrivalTurn(g, f, o.at, range, cache) > eta + 1) continue;
     cover.push({ f, used: false });
   }
   divers.sort((a, b) => b.dmg - a.dmg);
@@ -327,8 +353,12 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
     }
   }
 
-  // 占領ルートの列挙(実経路)と、敵の占領役の先着ターン
-  const captureObjs = objectives.filter((o) => o.kind === 'capture' && o.town);
+  // 占領ルートの列挙(実経路)と、敵の占領役の先着ターン。
+  // 空港も占領割り当ての対象にする(航空ユニットの修理・補給拠点として前線で要る)
+  const captureObjs = objectives.filter((o) => o.kind === 'capture' && (o.town || o.airport));
+  /** 目標の収入換算。空港は収入が無いので固定値(buildObjectives の空港価値40と同水準) */
+  const incomeOfObj = (o: Objective): number => (o.town ? townIncome(o.town.population) : 40);
+  const distCache: DistCache = new Map();
   const infantries = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy);
   const carriers = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && u.hp > 0);
   const truckKind = Object.keys(g.defs).find((k) => (g.defs[k].transport ?? 0) > 0 && g.defs[k].weapons.length === 0);
@@ -362,15 +392,14 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   const pairs: Pair[] = [];
   const bestOurOf = new Map<Objective, number>();
   const repInfOf = new Map<Objective, Unit>();
-  const driveCostCache = new Map<string, number>();
   for (const o of captureObjs) {
     let bestOur = Infinity;
     for (const inf of infantries) {
       // 評価窓(10ターン)を大きく超える目標は実経路を引くまでもない
       const optimistic = Math.ceil(distance(inf, o.at) / Math.max(1, g.defs[inf.kind].move));
       if (optimistic > VALUE_TURNS + 2) continue;
-      const walk = walkEta(g, inf, o.at);
-      const rideRaw = rideEta(g, inf, o.at, rideCarriers, driveCostCache);
+      const walk = walkEta(g, inf, o.at, distCache);
+      const rideRaw = rideEta(g, inf, o.at, rideCarriers, distCache);
       // 仮想トラックは生産に1ターンかかる分を加算する
       const ride = virtualTruck && Number.isFinite(rideRaw) ? rideRaw + 1 : rideRaw;
       const eta = Math.min(walk, ride);
@@ -383,14 +412,14 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   // 先着できる town: 敵の占領役より先に(または同時に)占領を完了できる town
   let viableTowns = 0;
   for (const o of captureObjs) {
-    if ((bestOurOf.get(o) ?? Infinity) <= (foeCaptureEtaOf.get(o) ?? Infinity)) viableTowns++;
+    if (o.town && (bestOurOf.get(o) ?? Infinity) <= (foeCaptureEtaOf.get(o) ?? Infinity)) viableTowns++;
   }
 
   // 護衛の要否(目標ごと)。最速で向かう歩兵を代表にして判定する
   const escortNeeds = new Map<Objective, boolean>();
   for (const o of captureObjs) {
     const rep = repInfOf.get(o);
-    escortNeeds.set(o, rep ? escortNeededFor(g, side, foe, o, rep, bestOurOf.get(o) ?? Infinity) : false);
+    escortNeeds.set(o, rep ? escortNeededFor(g, side, foe, o, rep, bestOurOf.get(o) ?? Infinity, distCache) : false);
   }
 
   // 歩兵がまだ1体もいない開幕は、首都から仮想の歩兵で成否と必要台数だけ見積もる
@@ -403,6 +432,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
       const im = Math.max(1, g.defs[infKind].move);
       let openingViable = 0;
       for (const o of captureObjs) {
+        if (!o.town) continue;
         const d = distance(capTile, o.at);
         const walk = Math.ceil(d / im);
         if (walk > (foeCaptureEtaOf.get(o) ?? Infinity)) continue;
@@ -425,7 +455,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   // 最初のダッシュだけで元を取る必要はない)、3台目以降は厳しくする。
   // 新規購入は、敵の占領役より先着できる town への組にだけ行う
   for (const p of pairs) {
-    p.benefit = p.ride < p.walk ? townIncome(p.o.town!.population) * (p.walk - p.ride) : 0;
+    p.benefit = p.ride < p.walk ? incomeOfObj(p.o) * (p.walk - p.ride) : 0;
   }
   let freeTrucks = existingTrucks;
   let newTrucks = 0;
@@ -439,22 +469,67 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
     if (p.usesTruck) p.eta = p.ride;
   }
 
-  // 割り当て: 占領価値(収入×残りターン + チェーンの奥行きボーナス)の高い組から、
-  // 歩兵と town が重ならないよう貪欲に配る。複数ルートを同時展開するのが前提で、
-  // 脅威のある town も(敵の占領役が先着しない限り)候補から外さない
+  // 割り当て: 占領価値(収入×残りターン + チェーンの奥行きボーナス + 前線修理拠点
+  // ボーナス)の高い組から、歩兵と目標が重ならないよう貪欲に配る。複数ルートを
+  // 同時展開するのが前提で、脅威のある town も(敵の占領役が先着しない限り)
+  // 候補から外さない
   const chainOf = new Map<Objective, number>();
   for (const o of captureObjs) {
     let chain = 0;
     for (const u of captureObjs) {
-      if (u !== o && distance(o.at, u.at) <= 8) chain += townIncome(u.town!.population);
+      if (u !== o && u.town && distance(o.at, u.at) <= 8) chain += townIncome(u.town.population);
     }
     chainOf.set(o, chain);
   }
+  // 前線修理拠点ボーナス(2026-12-15): 敵占領役とほぼ同時期に届く town・空港は
+  // 前線形成予想地点の直後にある修理・補給拠点になる。生産ユニットの前線到着に
+  // 時間がかかる大マップほど、損傷ユニットをそこで修理復帰させる価値が大きいため、
+  // 経済価値が多少劣っても優先する。首都に近い後方の拠点や、既に自軍拠点が
+  // 近くにある場所では割り引く
+  const foeCapTile = capitalOf(g, foe);
+  const infMove = Math.max(1, ...Object.values(g.defs).filter((d) => d.canCapture).map((d) => d.move), 1);
+  const capDist = capTile && foeCapTile ? distance(capTile, foeCapTile) : 0;
+  const ownedBases: Cube[] = [
+    ...g.towns.filter((t) => t.owner === side).map((t) => t.at),
+    ...g.airports.filter((a) => a.owner === side).map((a) => a.at),
+  ];
+  const frontBonusOf = new Map<Objective, number>();
+  for (const o of captureObjs) {
+    // 前線らしさ: 敵占領役との到達ターン差が小さいほど前線に近い。
+    // 敵歩兵がまだいない開幕は、両首都からの距離差で前線位置を推定する
+    const etaGap = (foeCaptureEtaOf.get(o) ?? Infinity) - (bestOurOf.get(o) ?? Infinity);
+    const capGap = capTile && foeCapTile
+      ? (distance(foeCapTile, o.at) - distance(capTile, o.at)) / infMove
+      : Infinity;
+    const gap = Math.min(etaGap, capGap);
+    // 敵より1〜2ターン早く届く位置が最も前線直後。後方(gap大)ほど下がり、
+    // 敵が先着する位置(gap負)はそもそも割り当て対象外
+    const frontness = Number.isFinite(gap) ? Math.max(0, 1 - Math.abs(gap - 1.5) / 4) : 0;
+    if (frontness <= 0) { frontBonusOf.set(o, 0); continue; }
+    // 修理能力: 段階制補給では city(人口10万以上)だけがHP回復、town(1万以上)は
+    // 弾薬・燃料、village は燃料のみ。空港は航空ユニットの修理・補給拠点
+    const repairTier = o.airport ? 0.8
+      : !g.settings.supplyTiered ? 1
+      : (o.town?.population ?? 0) >= 100000 ? 1
+      : (o.town?.population ?? 0) >= 10000 ? 0.6 : 0.3;
+    // 首都から遠い(前線に深い)拠点ほど、代替の修理場所として価値が高い
+    const forward = capTile && capDist > 0
+      ? Math.max(0, Math.min(1, distance(capTile, o.at) / (capDist / 2)))
+      : 0;
+    // 近くに既に自軍拠点があれば冗長なので割り引く
+    const covered = ownedBases.some((b) => distance(b, o.at) <= 6);
+    // マップが小さい(前線到着が速い)ほど修理拠点の価値は下がる
+    const scaleMul = Math.min(1, leadTurns / 4);
+    frontBonusOf.set(o, 240 * frontness * repairTier * (0.4 + 0.6 * forward) * scaleMul * (covered ? 0.3 : 1));
+  }
   for (const p of pairs) {
-    const income = townIncome(p.o.town!.population);
+    const income = incomeOfObj(p.o);
     const remaining = Math.max(0, VALUE_TURNS - p.eta);
+    // 前線ボーナスは到着が遅いほど割り引く(遠い前線 town へ歩兵が直行して
+    // 手前の town の占領チェーンを飛ばすと、占領速度そのものが落ちるため)
     p.value = p.eta <= (foeCaptureEtaOf.get(p.o) ?? Infinity)
       ? income * remaining + (chainOf.get(p.o) ?? 0) * Math.max(0, remaining - 2) * 0.5
+        + (frontBonusOf.get(p.o) ?? 0) * (remaining / VALUE_TURNS)
       : -1;
   }
   pairs.sort((a, b) => b.value - a.value);
