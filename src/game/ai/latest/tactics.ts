@@ -515,8 +515,11 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   // ただし割り引きは「損害」までに限る。撃破されるユニットの喪失は、どれだけ優位でも
   // 割り引かない(戦力で勝っていても、沈む戦闘機の価格は下がらないため)
   const dmgLoss = loss - killLoss;
+  const adv = advantageFactor(ctx);
+  // 撃破損失は従来割り引かなかったが、優位な側が交戦を避け続けると
+  // 先攻優位を相手に渡して一方的に殲滅されるため、優位に応じて部分的に割り引く
   const net = gain * commander.aggression
-    - (commander.defense / commander.risk) * (dmgLoss / advantageFactor(ctx) + killLoss);
+    - (commander.defense / commander.risk) * (dmgLoss / adv + killLoss / Math.min(1.5, (1 + adv) / 2));
   if (net <= 0) { loadState(g, saved); return null; }
 
   ctx.actions.push(...buf.actions);
@@ -684,8 +687,14 @@ function soloPhase(ctx: Ctx, deps: TacticsDeps, t0: number): void {
         }
       }
       // 留まっても確実に失われるユニットは、交換が不利でも攻撃する
-      // (次ターンに撃墜されるか燃料切れで落ちるかの二択なら、被害を与えてから落ちる方が合理的)
-      if (doomed && opt.gain > 0) net = Math.max(net, opt.gain);
+      // (次ターンに撃墜されるか燃料切れで落ちるかの二択なら、被害を与えてから落ちる方が合理的)。
+      // ただし未行動の味方戦闘ユニットが同じ標的を攻撃できる場合はそちらに任せる
+      // (対空ミサイルが単独で戦車に仕掛けて大損害を受けるような連携不足を防ぐ)
+      if (doomed && opt.gain > 0) {
+        const friendCanHit = friendlyPool(ctx, deps).some((f) => f !== u && !f.acted
+          && attackOptions(ctx, deps, f, [opt.target]).some((o) => o.gain - o.counterLoss > 0));
+        if (!friendCanHit) net = Math.max(net, opt.gain);
+      }
       if (net > bestNet) { bestNet = net; best = opt; }
     }
     if (best) {

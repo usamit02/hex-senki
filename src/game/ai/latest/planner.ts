@@ -1038,14 +1038,29 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
     if (!e) return true;
     return friends.some((f) => distance(f, e) <= d);
   };
-  const indirectOk = (t: Cube): boolean => !exposedAt(t) && screenedAt(t);
-  /** 射程の端(前線の1ヘックス前方まで届く位置)への加点 */
+  /** 味方前線のすぐ後ろ(3ヘックス以内で、味方の方が敵に近い)か。
+   * この位置なら敵の到達圏内でも味方ZOCと反撃で守られ、射程カバーが成立する */
+  const screenedCloseAt = (t: Cube): boolean => {
+    const { e, d } = nearestDirectFoe(t);
+    if (!e) return true;
+    return friends.some((f) => distance(f, t) <= 3 && distance(f, e) < d);
+  };
+  const indirectOk = (t: Cube): boolean => screenedAt(t) && (!exposedAt(t) || screenedCloseAt(t));
+  /** 射程カバー位置への加点: 味方最前線ユニットを射程内に収められる位置を優先する。
+   * 対空が味方戦車の後方3〜4ヘックスにいれば、戦車を襲う敵戦闘機・ヘリを射程に収められる。
+   * 自走砲も同様に味方前線の前方をカバーできる */
   const bandBonus = (t: Cube): number => {
+    let bonus = 0;
     const { d } = nearestDirectFoe(t);
-    if (!Number.isFinite(d)) return 0;
-    if (d >= myMaxRange - 1 && d <= myMaxRange) return 3;
-    if (d <= myMaxRange) return 1.5;
-    return 0;
+    if (Number.isFinite(d)) {
+      if (d >= myMaxRange - 1 && d <= myMaxRange) bonus += 3;
+      else if (d <= myMaxRange) bonus += 1.5;
+    }
+    let nearestFriend = Infinity;
+    for (const f of friends) nearestFriend = Math.min(nearestFriend, distance(t, f));
+    if (nearestFriend >= 2 && nearestFriend <= myMaxRange) bonus += 4;
+    else if (nearestFriend === 1) bonus += 1;
+    return bonus;
   };
   if (indirect) {
     // 単独行動の禁止: 味方戦闘ユニットが近くにいなければ、目標へは進まず味方へ寄る
@@ -1095,8 +1110,11 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
       if (blocksCapture(g, side, t)) continue; // 占領用ヘックスは歩兵のために空ける
       // 致命傷回避: 次ターン確実に全滅するマスへは前進しない。防衛目標のヘックス自体も
       // 例外にしない(多少の損害は許容するが、全滅するマスに居座って拠点を明け渡すのは防ぐ)。
-      // 攻撃位置として割に合うかどうかは、戦術フェーズが実ダメージの合計で判断する
-      if (threatAt(g, side, t, u.kind) >= u.hp) continue;
+      // 攻撃位置として割に合うかどうかは、戦術フェーズが実ダメージの合計で判断する。
+      // ただし戦力・経済力で優位な場合はラインを緩める: 先攻が圧倒的に有利な
+      // このゲームでは、優位な側が距離を保って後退し続けると一方的に仕掛けられる
+      const lethalLine = u.hp * (ctx.strategy?.ahead ? 1.5 : 1);
+      if (threatAt(g, side, t, u.kind) >= lethalLine) continue;
       // 間接射撃ユニットは、到達圏内や前線より前のマスには前進しない
       if (indirect && !indirectOk(t)) continue;
       const c = costs.get(k);
@@ -1141,13 +1159,42 @@ function actCombatUnit(ctx: Ctx, u: Unit, div: Division | null): void {
         if (!t || equals(t, u)) continue;
         if (!fuelSafeAfter(ctx, u, t, cost)) continue;
         if (blocksCapture(g, side, t)) continue;
-        if (threatAt(g, side, t, u.kind) >= u.hp) continue; // 致命傷回避(前進と同じ物差し)
+        if (threatAt(g, side, t, u.kind) >= u.hp * (ctx.strategy?.ahead ? 1.5 : 1)) continue; // 致命傷回避(前進と同じ物差し)
         // 間接射撃ユニットの追撃も、到達圏内や前線より前には出ない(射程の端まで)
         if (indirect && !indirectOk(t)) continue;
         const c = costs.get(k);
         if (c === undefined) continue;
         let score = (curCost - c) * 2 + 1.5;
+        // 優位な側は目の前の敵から距離を取らず、交戦距離まで詰める(先攻優位)
+        if (ctx.strategy?.ahead && foeDist <= 10) score += 4;
         if (indirect) score += bandBonus(t);
+        if (score > bestScore) { bestScore = score; best = t; }
+      }
+      if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
+    }
+  }
+  // 間接射撃のカバー移動: 味方最前線ユニットが射程外なら、師団目標より
+  // カバー位置(最前線の後方2〜射程ヘックス)への移動を優先する。
+  // これが無いと対空・自走砲は目標方向に引っ張られて前線をカバーしないまま後退する
+  if (indirect && friends.length > 0 && foes.some((f) => g.defs[f.kind].weapons.length > 0)) {
+    const armedFoes = foes.filter((f) => g.defs[f.kind].weapons.length > 0);
+    const frontFriend = friends.reduce((b, f) => {
+      const df = Math.min(...armedFoes.map((e) => distance(f, e)));
+      const db = Math.min(...armedFoes.map((e) => distance(b, e)));
+      return df < db ? f : b;
+    });
+    if (distance(u, frontFriend) > myMaxRange) {
+      let best: Tile | null = null;
+      let bestScore = -Infinity;
+      for (const [k, cost] of reach) {
+        const t = g.tiles.get(k);
+        if (!t || equals(t, u)) continue;
+        if (!fuelSafeAfter(ctx, u, t, cost)) continue;
+        if (blocksCapture(g, side, t)) continue;
+        if (!indirectOk(t)) continue;
+        const d = distance(t, frontFriend);
+        if (d >= distance(u, frontFriend)) continue;
+        const score = 8 - d + bandBonus(t);
         if (score > bestScore) { bestScore = score; best = t; }
       }
       if (best) cands.push({ score: bestScore, dest: best, cost: reach.get(key(best)) ?? 0, target: null });
@@ -1363,7 +1410,9 @@ function needyInfantry(ctx: Ctx, inf: Unit): Objective | null {
   const obj = ctx.occTargets.get(inf) ?? nearestCaptureObjective(ctx, inf);
   if (!obj) return null;
   const walk = walkTurnsTo(ctx, inf, obj.at);
-  if (walk <= 1) return null;
+  // town チェーンが連続する距離(徒歩2ターン=6ヘックス以内)は輸送不要。
+  // 乗降の手間でかえって占領が遅れるため、徒歩で連続占領する
+  if (walk <= 2) return null;
   // 今ターン搭乗できる輸送手段がある場合、搭乗と走行は同じターンにできるので、
   // その輸送手段が town へ運び入れるターン数と徒歩を比べる。
   // (rideTurnsTo は合流を別ターンと数えるため、歩兵の移動範囲内にトラックが
@@ -1377,9 +1426,9 @@ function needyInfantry(ctx: Ctx, inf: Unit): Objective | null {
     const cost = travelCost(ctx.g, c, obj.at);
     if (!Number.isFinite(cost)) continue;
     const dash = Math.max(1, Math.ceil(cost / Math.max(1, cd.move)));
-    if (dash < walk) return obj;
+    if (dash <= walk - 2) return obj;
   }
-  return rideTurnsTo(ctx, inf, obj.at) < walk ? obj : null;
+  return rideTurnsTo(ctx, inf, obj.at) <= walk - 2 ? obj : null;
 }
 
 /** ヘリの例外連携の対象: トラックが近くにおらず、このヘリが拾いに行ける歩兵 */
@@ -1839,8 +1888,11 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // トラックの維持数: ダッシュ計画に必要な台数まで(回収見込みの判定は
     // 戦略レイヤー側で済んでいる)。戦闘期も、敵脅威の無い方向への占領ダッシュや
     // 損傷トラックの代替に要るため、需要がある分は買う(上限6)
+    // 輸送側が過剰だと戦闘ユニットが薄くなる。歩兵4体に輸送1台程度を上限にする
+    // (歩兵16ならトラック4台。プレイヤーの運用はトラック3+輸送ヘリ1)
+    const truckCap = Math.max(2, Math.ceil(desiredInfantry / 4));
     const wantTrucks = ctx.strategy
-      ? ctx.strategy.phase === 'expansion' ? ctx.strategy.dashDemand : Math.min(6, ctx.strategy.dashDemand)
+      ? Math.min(truckCap, ctx.strategy.dashDemand)
       : 2;
     const expansion = ctx.strategy?.phase === 'expansion';
     const foeAir = liveUnits(g, ctx.foe).filter((u) => g.defs[u.kind].domain === 'air');
@@ -1947,6 +1999,10 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
     // 候補を優先順に試し、生産できるヘックスがある最初の候補を採用する。
     // 以前は最優先候補(戦闘機・艦船など)に生産場所が無いと生産全体を打ち切っており、
     // 資金も生産場所も空いているのに何も生産しないターンが発生していた
+    // 輸送ユニット総数(トラック+輸送ヘリ)の上限。輸送側ばかり増えると
+    // 歩兵の周りをうろつくだけで戦闘ユニットが薄くなる
+    const transportCap = Math.max(4, Math.ceil(desiredInfantry / 3));
+    const transportTotal = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && g.defs[u.kind].domain !== 'sea').length;
     let pick: Pref | null = null;
     let bestTile: Tile | null = null;
     const triedKinds = new Set<string>();
@@ -1954,6 +2010,7 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
       for (const p of prefs) {
         if (pass && !belowCap(p)) continue;
         if (g.defs[p.kind].cost > g.gold[side]) continue;
+        if ((g.defs[p.kind].transport ?? 0) > 0 && g.defs[p.kind].domain !== 'sea' && transportTotal >= transportCap) continue;
         if (triedKinds.has(p.kind)) continue;
         triedKinds.add(p.kind);
         // 生産ヘックス: 対象師団の目標(なければ首都)に最も近い生産可能ヘックス
@@ -1963,7 +2020,10 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
         for (const k of hexKeys) {
           const t = g.tiles.get(k);
           if (!t || !canProduce(g, side, p.kind, t)) continue;
-          const d = distance(t, target);
+          // 死地では生産しない: 生産直後は行動済みで動けず、次の敵ターンに
+          // 確実に全滅するヘックス(戦車に囲まれたtown、対空射程内の空港など)は避ける
+          if (threatAt(g, side, t, p.kind) >= g.defs[p.kind].hp) continue;
+          const d = distance(t, target) + threatAt(g, side, t, p.kind) * 0.5;
           if (d < bestDist) { bestDist = d; cand = t; }
         }
         if (cand) { pick = p; bestTile = cand; break; }

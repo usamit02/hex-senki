@@ -558,7 +558,7 @@ export function createHud(handlers: HudHandlers): Hud {
         const byKind = new Map<string, number>();
         for (const u of units) byKind.set(u.kind, (byKind.get(u.kind) ?? 0) + 1);
         const kinds = [...byKind.entries()].map(([k, n]) => `${g.defs[k].name}×${n}`).join('、') || 'なし';
-        return `<tr><th>${label}</th><td>都市 ${towns.length} / 人口 ${pop.toLocaleString('ja-JP')} / 空港 ${airports}<br>ユニット ${units.length}: ${kinds}</td></tr>`;
+        return `<tr><th>${label}</th><td>都市 ${towns.length} / 人口 ${pop.toLocaleString('ja-JP')} / 空港 ${airports} / 次ターン収入 ${income(g, side)}<br>ユニット ${units.length}: ${kinds}</td></tr>`;
       };
       situation.innerHTML = `<table>${sideRow('p', '味方')}${sideRow('e', '敵')}</table>`;
     },

@@ -440,7 +440,10 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
         if (truckMove > 0) {
           // 生産に1ターンかかり、その間に歩兵は徒歩で前進する前提の見積もり
           const ride = 1 + Math.ceil(Math.max(0, d - im - 1) / truckMove);
-          const benefit = townIncome(o.town!.population) * Math.max(0, walk - ride);
+          // town が歩兵移動力×2ターン(6ヘックス)以内の間隔で連続する経路は
+          // 徒歩で占領を連続できるため輸送不要。輸送はチェーンが途切れる
+          // 長距離ジャンプ(2ターン以上短縮できる場合)にだけ割く
+          const benefit = walk - ride >= 2 ? townIncome(o.town!.population) * (walk - ride) : 0;
           const mul = openingDash < 2 ? 1 : paybackMul;
           if (benefit >= truckCost * mul) openingDash++;
         }
@@ -455,7 +458,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   // 最初のダッシュだけで元を取る必要はない)、3台目以降は厳しくする。
   // 新規購入は、敵の占領役より先着できる town への組にだけ行う
   for (const p of pairs) {
-    p.benefit = p.ride < p.walk ? incomeOfObj(p.o) * (p.walk - p.ride) : 0;
+    p.benefit = p.walk - p.ride >= 2 ? incomeOfObj(p.o) * (p.walk - p.ride) : 0;
   }
   let freeTrucks = existingTrucks;
   let newTrucks = 0;
