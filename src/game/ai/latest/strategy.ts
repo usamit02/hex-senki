@@ -304,6 +304,26 @@ function escortNeededFor(g: Game, side: Side, foe: Side, o: Objective, repInf: U
   return remaining >= repInf.hp;
 }
 
+/**
+ * 空港・港の占領価値(収入換算)。生産可能エリア(首都から生産範囲内)にある、
+ * jet/ship ユニットが存在する、生産要求が立つ(資金があり自軍の同種施設が
+ * 生産範囲内に無い)拠点は最優先(最大級 town の収入水準90)。
+ * それ以外は占領チェーン上の「ついで」として低く置く(10)。
+ * 敵到達可能性が高い拠点は correctedValue の到達優位補正で相対的に上がる
+ */
+export function facilityCaptureValue(g: Game, side: Side, at: Cube, kind: 'airport' | 'port'): number {
+  const cap = capitalOf(g, side);
+  const inProduceArea = !!cap && distance(cap, at) <= g.produceRadiusHex;
+  const hasUnit = liveUnits(g, side).some((u) => kind === 'airport'
+    ? !!g.defs[u.kind].airportOnly
+    : g.defs[u.kind].domain === 'sea');
+  const facilities = kind === 'airport' ? g.airports : g.ports;
+  const hasOwnInArea = !!cap && facilities.some((a) => a.owner === side && distance(cap, a.at) <= g.produceRadiusHex);
+  const wantKind = Object.values(g.defs).find((d) => kind === 'airport' ? d.airportOnly : d.domain === 'sea');
+  const productionDemand = !hasOwnInArea && !!wantKind && g.gold[side] >= wantKind.cost;
+  return inProduceArea || hasUnit || productionDemand ? 90 : 10;
+}
+
 export function assessStrategy(g: Game, side: Side, objectives: Objective[], commander: Personality): StrategyAssessment {
   const foe = foeOf(side);
   const ownPower = powerOf(g, side);
@@ -355,9 +375,12 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
 
   // 占領ルートの列挙(実経路)と、敵の占領役の先着ターン。
   // 空港も占領割り当ての対象にする(航空ユニットの修理・補給拠点として前線で要る)
-  const captureObjs = objectives.filter((o) => o.kind === 'capture' && (o.town || o.airport));
-  /** 目標の収入換算。空港は収入が無いので固定値(buildObjectives の空港価値40と同水準) */
-  const incomeOfObj = (o: Objective): number => (o.town ? townIncome(o.town.population) : 40);
+  const captureObjs = objectives.filter((o) => o.kind === 'capture' && (o.town || o.airport || o.port));
+  /** 目標の収入換算。空港・港は優先度で決まる(facilityCaptureValue) */
+  // 敵所有 town は収入の二重効果(自軍増+敵減)で中立の2倍の価値
+  const incomeOfObj = (o: Objective): number => (o.town
+    ? townIncome(o.town.population) * (o.town.owner === foe ? 2 : 1)
+    : facilityCaptureValue(g, side, o.at, o.port ? 'port' : 'airport'));
   const distCache: DistCache = new Map();
   const infantries = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy);
   const carriers = liveUnits(g, side).filter((u) => (g.defs[u.kind].transport ?? 0) > 0 && u.hp > 0);

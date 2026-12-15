@@ -51,7 +51,7 @@ import type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 export type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 import { planTactics } from './tactics';
 import type { TacticsDeps } from './tactics';
-import { assessStrategy, type StrategyAssessment } from './strategy';
+import { assessStrategy, facilityCaptureValue, type StrategyAssessment } from './strategy';
 
 
 export const PERSONALITIES: Record<string, Personality> = {
@@ -120,8 +120,9 @@ export interface Objective {
   name: string;
   town: Town | null;
   airport: Airport | null;
+  port?: Airport | null;
   capital: boolean;
-  /** 経済価値(town は収入、空港は40、首都は+100) */
+  /** 経済価値(town は収入、空港・港は優先度で決まる収入換算、首都は+100) */
   value: number;
   /** 防衛目標の割り当て上限(重要度から決める。defend のみ) */
   guard: number;
@@ -419,7 +420,10 @@ function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALI
   for (const t of g.towns) {
     if (t.owner === side) continue;
     const isCap = t.capital === foe;
-    const raw = incomeOf(t) + (isCap ? 100 : 0);
+    // 敵所有 town の占領は自軍収入増+敵収入減の二重効果があるため、
+    // 中立 town の2倍の価値で数える。これが無いと中立都市が残っている間、
+    // 師団目標が中立方向へ寄り、プレイヤー都市・前線へ向かわない
+    const raw = incomeOf(t) * (t.owner === foe ? 2 : 1) + (isCap ? 100 : 0);
     let value = correctedValue(raw, t.at);
     if (isCap && push > 1 && Number.isFinite(gapAt(t.at))) {
       // 敵首都だけは、優勢時に到達優位の割り引きを緩め(push 1につき2ターン分)、
@@ -432,10 +436,15 @@ function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALI
   }
   for (const a of g.airports) {
     if (a.owner === side) continue;
-    out.push({ kind: 'capture', at: a.at, name: a.name, town: null, airport: a, capital: false, value: correctedValue(40, a.at), guard: 0, enemyCost: reach.get(key(a.at)) ?? Infinity });
+    out.push({ kind: 'capture', at: a.at, name: a.name, town: null, airport: a, capital: false, value: correctedValue(facilityCaptureValue(g, side, a.at, 'airport'), a.at), guard: 0, enemyCost: reach.get(key(a.at)) ?? Infinity });
+  }
+  for (const a of g.ports) {
+    if (a.owner === side) continue;
+    out.push({ kind: 'capture', at: a.at, name: a.name, town: null, airport: null, port: a, capital: false, value: correctedValue(facilityCaptureValue(g, side, a.at, 'port'), a.at), guard: 0, enemyCost: reach.get(key(a.at)) ?? Infinity });
   }
   return out;
 }
+
 
 /** 目標付近の敵カテゴリ構成に対して、最も有効な自軍ユニット種を返す */
 function counterKindFor(g: Game, enemyCategory: string): string | null {
