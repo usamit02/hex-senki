@@ -227,6 +227,8 @@ export interface MapConfig {
   cities?: Array<{ col: number; row: number; owner: Side | null; capital?: boolean }>;
   gold: Record<Side, number>;
   units: Array<{ side: Side; type: string; col: number; row: number }>;
+  /** マップ生成時の設定。hex_diameter_km はヘックスの直径(頂点間、km)で、生産範囲の換算に使う */
+  settings?: { hex_diameter_km?: number };
 }
 
 /** 読み込み後のマップデータ(map.json + hex.json を結合) */
@@ -358,6 +360,8 @@ export interface Game {
   reach: Map<string, number> | null;
   airports: Airport[];
   ports: Port[];
+  /** 首都から生産できる拠点までの範囲(ヘックス距離)。マップの縮尺から15km分を換算した値 */
+  produceRadiusHex: number;
   /** 占領演出待ち(tryCapture が積み、画面側が消費する) */
   pendingCapture: { at: Cube; side: Side } | null;
   /** 右クリック時に左ペインへ固定表示する情報(左クリックで解除) */

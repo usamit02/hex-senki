@@ -31,7 +31,20 @@ export function townIncome(population: number): number {
   return Math.min(90, Math.max(9, 3 * Math.round(Math.sqrt(population / 100))));
 }
 /** 生産対象になる占領 towns の範囲: 首都からこの距離(ヘックス数)以内にある towns */
-export const PRODUCE_TOWN_RADIUS = 5;
+/** 首都から生産できる拠点までの範囲(km)。マップの縮尺(hex_diameter_km)からヘックス数に換算する */
+export const PRODUCE_RADIUS_KM = 15;
+
+/**
+ * 生産範囲をヘックス距離に換算する。隣接ヘックスの中心間距離は
+ * 直径×√3/2 km なので、15km以内に入る最大のヘックス距離を取る。
+ * 縮尺が無い旧マップは従来どおり5ヘックス
+ */
+export function produceRadiusHexOf(map: MapData): number {
+  const diameter = map.settings?.hex_diameter_km;
+  if (!diameter || !Number.isFinite(diameter) || diameter <= 0) return 5;
+  const pitchKm = diameter * Math.sqrt(3) / 2;
+  return Math.max(0, Math.floor(PRODUCE_RADIUS_KM / pitchKm));
+}
 
 /** towns の無い旧マップ用収入 */
 export const BASE_INCOME = 3;
@@ -342,6 +355,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
 
   const game: Game = {
     defs, settings, delegations: [], width, height, tiles, tilesById, airports, ports,
+    produceRadiusHex: produceRadiusHexOf(map),
     roads: resolveLines('road', map.roads, tilesById),
     rivers: resolveLines('river', map.rivers, tilesById),
     towns,
@@ -387,18 +401,18 @@ export function portAt(g: Game, c: Cube): Port | undefined {
 }
 
 /**
- * 首都から PRODUCE_TOWN_RADIUS(5)ヘックス以内に、その施設(港/空港)があるか。
+ * 首都から15km以内(produceRadiusHex ヘックス以内)に、その施設(港/空港)があるか。
  * 距離はヘックス距離で、首都ヘックス自体(距離0)も含む(占領 towns の判定と同じ)。
  * 所有は問わない(生産リストの表示判定用。実際に生産できるかは canProduce が所有も含めて判定する)。
  */
 export function hasPortWithinCapital(g: Game, side: Side): boolean {
   const cap = capitalOf(g, side);
-  return !!cap && g.ports.some((a) => distance(cap, a.at) <= PRODUCE_TOWN_RADIUS);
+  return !!cap && g.ports.some((a) => distance(cap, a.at) <= g.produceRadiusHex);
 }
 
 export function hasAirportWithinCapital(g: Game, side: Side): boolean {
   const cap = capitalOf(g, side);
-  return !!cap && g.airports.some((a) => distance(cap, a.at) <= PRODUCE_TOWN_RADIUS);
+  return !!cap && g.airports.some((a) => distance(cap, a.at) <= g.produceRadiusHex);
 }
 
 export function townAt(g: Game, c: Cube): Town | undefined {
@@ -408,7 +422,7 @@ export function townAt(g: Game, c: Cube): Town | undefined {
 /**
  * 生産できるヘックスの一覧(キー文字列の集合)。
  * - 首都(自陣営が所有中)のヘックスと、その隣接ヘックス
- * - 首都から PRODUCE_TOWN_RADIUS(5)ヘックス以内にある占領済み towns のヘックスそのもの
+ * - 首都から15km以内(produceRadiusHex ヘックス以内)にある占領済み towns のヘックスそのもの
  *   (首都以外の占領 towns の隣接ヘックスは対象外。首都から遠い占領 towns も対象外)
  */
 export function producibleHexKeys(g: Game, side: Side): Set<string> {
@@ -421,7 +435,7 @@ export function producibleHexKeys(g: Game, side: Side): Set<string> {
       if (t) out.add(key(t));
     }
     for (const town of ownedTowns(g, side)) {
-      if (distance(cap, town.at) <= PRODUCE_TOWN_RADIUS) out.add(key(town.at));
+      if (distance(cap, town.at) <= g.produceRadiusHex) out.add(key(town.at));
     }
   } else if (!cap) {
     // 首都の無い旧マップ用: 占領済み towns のヘックスのみ
