@@ -568,10 +568,12 @@ export function createHud(handlers: HudHandlers): Hud {
     },
     showContext(x, y, infoHtml, actions) {
       ctx.replaceChildren();
-      const infoDiv = document.createElement('div');
-      infoDiv.className = 'ctx-info';
-      infoDiv.innerHTML = infoHtml;
-      ctx.append(infoDiv);
+      if (infoHtml) {
+        const infoDiv = document.createElement('div');
+        infoDiv.className = 'ctx-info';
+        infoDiv.innerHTML = infoHtml;
+        ctx.append(infoDiv);
+      }
       for (const a of actions) {
         const b = document.createElement('button');
         b.textContent = a.label;

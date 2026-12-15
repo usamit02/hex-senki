@@ -1329,7 +1329,7 @@ const inputDeps: InputDeps = {
     });
     if (canMoveHere) {
       actions.push({
-        label: 'ここへ移動',
+        label: '移動',
         run: () => {
           moveUnit(g, carrier, tile, g.reach?.get(`${tile.x},${tile.y},${tile.z}`) ?? 0);
           g.reach = null;
@@ -1337,7 +1337,7 @@ const inputDeps: InputDeps = {
         },
       });
     }
-    hud.showContext(screen.x, screen.y, `${g.defs[carrier.kind].name}から降車`, actions);
+    hud.showContext(screen.x, screen.y, '', actions);
     return true;
   },
 };
