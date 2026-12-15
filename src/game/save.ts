@@ -30,6 +30,7 @@ export interface SaveData {
     moved: boolean;
     acted: boolean;
     carriedBy?: number | null;
+    boardedTurn?: number;
   }>;
   towns: Array<{ hexId: number; owner: Side | null }>;
   airports?: Array<{ hexId: number; owner: Side | null }>;
@@ -94,6 +95,7 @@ export function makeSaveData(g: Game): SaveData {
           moved: u.moved,
           acted: u.acted,
           carriedBy: u.carriedBy ? (indexOf.get(u.carriedBy) ?? null) : null,
+          boardedTurn: u.boardedTurn,
         };
       }),
     towns: g.towns.map((t) => ({ hexId: t.hexId, owner: t.owner })),
@@ -192,7 +194,7 @@ export function applySave(g: Game, data: SaveData): void {
       x: c.x, y: c.y, z: c.z,
       side: su.side, kind: su.kind, hp: Math.min(su.hp, def.hp),
       ammo: { ...su.ammo }, fuel: Math.min(su.fuel, def.fuel),
-      moved: su.moved, acted: su.acted, carriedBy: null, from: null,
+      moved: su.moved, acted: su.acted, carriedBy: null, boardedTurn: su.boardedTurn, from: null,
     });
   }
   g.units = units;

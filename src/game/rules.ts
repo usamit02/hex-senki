@@ -279,7 +279,17 @@ export function canBoard(g: Game, inf: Unit, carrier: Unit): boolean {
   return true;
 }
 
-/** 搭乗する。歩兵は盤面から消え、輸送ユニットは行動済みになる */
+/**
+ * 降車したユニットがそのターン行動できるか。
+ * 輸送側がこのターンまだ移動も攻撃もしておらず、かつターン開始時から
+ * 搭載されていたユニットだけが、降車後に通常どおり行動できる
+ */
+export function disembarkActionable(g: Game, carrier: Unit, cargo: Unit): boolean {
+  if (carrier.moved || carrier.acted) return false;
+  return cargo.boardedTurn === undefined || cargo.boardedTurn < g.turn;
+}
+
+/** 搭乗する。搭乗ユニットは盤面から消えて行動済みになる。輸送側の行動は消費しない */
 export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   if (g.settings.supply) inf.fuel = Math.max(0, inf.fuel - cost);
   // 空母等は搭乗したユニットの燃料・弾薬をその場で補充する(HPは回復しない)
@@ -289,15 +299,15 @@ export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   }
   setPos(inf, carrier);
   inf.carriedBy = carrier;
+  inf.boardedTurn = g.turn;
   inf.moved = true;
   inf.acted = true;
   inf.from = null;
-  carrier.acted = true; // 搭乗したら輸送側は行動済み
   g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
   g.message = `${g.defs[inf.kind].name}が${g.defs[carrier.kind].name}に搭乗しました。`;
 }
 
-/** 降車する(対象未指定なら先頭の搭載ユニット)。輸送ユニット・降車ユニットとも行動済みになる */
+/** 降車する(対象未指定なら先頭の搭載ユニット)。輸送側の行動は消費しない */
 export function disembarkUnit(g: Game, carrier: Unit, t: Tile, target?: Unit): boolean {
   const cargo = target ?? cargoOf(g, carrier);
   if (!cargo || cargo.carriedBy !== carrier || cargo.hp <= 0) return false;
@@ -305,14 +315,14 @@ export function disembarkUnit(g: Game, carrier: Unit, t: Tile, target?: Unit): b
   if (moveCostOf(g, cargo, t) >= Infinity) return false; // 降車先は搭乗ユニットが移動可能な地形のみ
   // フェリー等は港ヘックスでのみ乗降できる
   if (g.defs[carrier.kind].transportPortOnly && !tileAt(g, carrier)?.port) return false;
+  const actionable = disembarkActionable(g, carrier, cargo);
   cargo.carriedBy = null;
   setPos(cargo, t);
-  cargo.moved = true;
-  cargo.acted = true;
+  cargo.moved = !actionable;
+  cargo.acted = !actionable;
   cargo.from = null;
-  carrier.acted = true; // 降車したら輸送側も行動済み
   g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
-  g.message = `${g.defs[cargo.kind].name}が${g.defs[carrier.kind].name}から降車しました。`;
+  g.message = `${g.defs[cargo.kind].name}が${g.defs[carrier.kind].name}から降車しました${actionable ? '(行動できます)' : ''}。`;
   return true;
 }
 

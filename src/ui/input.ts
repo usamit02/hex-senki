@@ -1,5 +1,5 @@
 import { distance, key, neighbors } from '../game/hex';
-import { attack, boardUnit, canBoard, cargoList, confirmUnit, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, undoMove } from '../game/rules';
+import { attack, boardUnit, canBoard, cargoList, confirmUnit, disembarkActionable, disembarkUnit, inRange, moveCostOf, moveUnit, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, undoMove } from '../game/rules';
 import { income, linesAt, producibleHexKeys, tileAt, townAt, townIncome, unitAt } from '../game/state';
 import { TERRAINS } from '../game/terrain';
 import { getTheme } from '../game/themes';
@@ -66,17 +66,23 @@ export function handleHexClick(
       return;
     }
     // 降車: 輸送ユニットを選択中に隣の空きヘックスをクリックしたら搭載ユニットを降ろす。
-    // 候補が複数ある場合や、航空機の発艦が輸送側の移動と競合する場合は選択メニューを出す
+    // 候補が複数ある場合や、輸送側の移動と競合する場合は選択メニューを出す
+    // (競合しない場合はメニューなしで即降車)
     if (!u && distance(sel, t) === 1) {
       const candidates = cargoList(g, sel).filter((c) => moveCostOf(g, c, t) < Infinity);
       const canMoveHere = !!g.reach?.has(key(t)) && !sel.moved;
-      if (candidates.length > 0
-        && (candidates.length > 1 || (canMoveHere && candidates.some((c) => g.defs[c.kind].domain === 'air')))) {
+      if (candidates.length > 0 && (candidates.length > 1 || canMoveHere)) {
         if (onDisembarkRequest?.(sel, t, candidates, canMoveHere, screen)) return;
-      } else if (candidates.length === 1 && !canMoveHere) {
-        if (disembarkUnit(g, sel, t, candidates[0])) {
-          // まだ搭載ユニットが残っていれば輸送側の選択を維持して続けて降ろせるようにする
-          if (cargoList(g, sel).length > 0) {
+      } else if (candidates.length === 1) {
+        const cargo = candidates[0];
+        const actionable = disembarkActionable(g, sel, cargo);
+        if (disembarkUnit(g, sel, t, cargo)) {
+          if (actionable) {
+            // 降車後に行動できる場合はそのユニットを選択して移動範囲を出す
+            g.selected = cargo;
+            g.reach = reachable(g, cargo);
+          } else if (cargoList(g, sel).length > 0) {
+            // まだ搭載ユニットが残っていれば輸送側の選択を維持して続けて降ろせるようにする
             g.reach = sel.moved ? null : reachable(g, sel);
           } else {
             g.selected = null;
@@ -117,12 +123,15 @@ export function handleHexClick(
     }
   }
 
-  if (u && u.side === 'p' && !(u.moved && u.acted)) {
+  // 搭載ユニットがいる輸送ユニットは、移動・行動済みでも降車のために選択できる
+  if (u && u.side === 'p' && (!(u.moved && u.acted) || cargoList(g, u).length > 0)) {
     resupplyFromAdjacentSupply(g, u); // 移動前: 補給ユニットに隣接していれば残弾回復
     resupplyNeighborsOfSupply(g, u); // 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する
     g.selected = u;
     g.reach = u.moved ? null : reachable(g, u);
-    g.message = `${g.defs[u.kind].name}を選択。移動先か攻撃対象をクリック。もう一度クリックすると行動を確定。`;
+    g.message = u.moved && u.acted
+      ? `${g.defs[u.kind].name}を選択。隣の空きマスをクリックすると搭載ユニットを降車できます。`
+      : `${g.defs[u.kind].name}を選択。移動先か攻撃対象をクリック。もう一度クリックすると行動を確定。`;
   } else {
     g.selected = null;
     g.reach = null;
@@ -210,9 +219,12 @@ export function describeUnitCompact(g: Game, u: Unit): string {
   if (cargos.length > 0) {
     // 同じ種はまとめて「戦車×2・歩兵×6」の形にする
     const counts = new Map<string, number>();
-    for (const c of cargos) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
-    const parts = [...counts.entries()].map(([kind, n]) =>
-      n > 1 ? `${g.defs[kind].name}×${n}` : g.defs[kind].name);
+    for (const c of cargos) {
+      const label = g.defs[c.kind].name + (disembarkActionable(g, u, c) ? '(行動可)' : '');
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    const parts = [...counts.entries()].map(([label, n]) =>
+      n > 1 ? `${label}×${n}` : label);
     s += ` 搭載:${parts.join('・')}`;
   }
   return s;
@@ -228,7 +240,7 @@ export function describeUnit(g: Game, u: Unit): string {
     const inExtra = (c: Unit): boolean =>
       !!def.transports && def.transports.categories.includes(g.defs[c.kind].category);
     const slotLine = (label: string, capacity: number, list: Unit[]): string =>
-      `${label} ${list.length}/${capacity}${list.length > 0 ? `: ${list.map((c) => `${g.defs[c.kind].name}(HP${c.hp})`).join('・')}` : ''}`;
+      `${label} ${list.length}/${capacity}${list.length > 0 ? `: ${list.map((c) => `${g.defs[c.kind].name}(HP${c.hp}${disembarkActionable(g, u, c) ? '・行動可' : ''})`).join('・')}` : ''}`;
     const slots: string[] = [];
     if (def.transports) slots.push(slotLine('指定兵科枠', def.transports.capacity, cargos.filter(inExtra)));
     if (def.transport) slots.push(slotLine('歩兵枠', def.transport, cargos.filter((c) => !inExtra(c))));

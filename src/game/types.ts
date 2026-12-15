@@ -317,6 +317,8 @@ export interface Unit extends Cube {
   airSpent?: number;
   /** 搭乗中の輸送ユニット(搭乗していなければ null)。搭乗中は盤面に表示されず、輸送側と運命を共にする */
   carriedBy: Unit | null;
+  /** 搭乗したターン。今ターン搭乗したユニットは、降車してもそのターンは行動できない */
+  boardedTurn?: number;
   moved: boolean;
   acted: boolean;
   /** 移動取り消し用: 移動前の位置と、移動先の拠点・towns の元の持ち主 */

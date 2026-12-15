@@ -9,7 +9,7 @@ import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, type BoardCallbacks } from './view/render';
 import { UnitModelLayer } from './view/render3d';
-import { attack, canProduce, cargoList, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
+import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
@@ -1305,21 +1305,28 @@ const inputDeps: InputDeps = {
   // 降車候補が複数あるときの選択メニュー(移動と競合する場合は移動も選べる)
   onDisembarkRequest: (carrier, tile, candidates, canMoveHere, screen) => {
     const g = current();
-    const actions = candidates.map((c) => ({
-      label: `${g.defs[c.kind].name}(HP${c.hp})を降車`,
-      run: () => {
-        if (disembarkUnit(g, carrier, tile, c)) {
-          if (cargoList(g, carrier).length > 0) {
-            g.selected = carrier;
-            g.reach = carrier.moved ? null : reachable(g, carrier);
-          } else {
-            g.selected = null;
-            g.reach = null;
+    const actions = candidates.map((c) => {
+      const actionable = disembarkActionable(g, carrier, c);
+      return {
+        label: `${g.defs[c.kind].name}(HP${c.hp})を降車${actionable ? '(行動可)' : ''}`,
+        run: () => {
+          if (disembarkUnit(g, carrier, tile, c)) {
+            if (actionable) {
+              // 降車後に行動できる場合はそのユニットを選択して移動範囲を出す
+              g.selected = c;
+              g.reach = reachable(g, c);
+            } else if (cargoList(g, carrier).length > 0) {
+              g.selected = carrier;
+              g.reach = carrier.moved ? null : reachable(g, carrier);
+            } else {
+              g.selected = null;
+              g.reach = null;
+            }
           }
-        }
-        refresh();
-      },
-    }));
+          refresh();
+        },
+      };
+    });
     if (canMoveHere) {
       actions.push({
         label: 'ここへ移動',
