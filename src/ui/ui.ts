@@ -426,7 +426,7 @@ export function createHud(handlers: HudHandlers): Hud {
         : producible
           ? `生産先: col ${t.col} / row ${t.row}(生産可能)`
           : `選択中: col ${t.col} / row ${t.row}(ここでは生産できません)`;
-      // 首都から5ヘックス以内に港がなければ艦船を、空港がなければ戦闘機(空港タイプ)を生産リストに表示しない
+      // 首都から15km以内に港がなければ艦船を、空港がなければ戦闘機(空港タイプ)を生産リストに表示しない
       const showShips = hasPortWithinCapital(g, 'p');
       const showJets = hasAirportWithinCapital(g, 'p');
       const kindVisible = (kind: string): boolean => {
