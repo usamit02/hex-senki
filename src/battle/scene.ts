@@ -1,7 +1,7 @@
 // @ts-nocheck
 // テストページ(battle_param_test.html)からの移植。公開APIの型は types.ts / index.ts 側。
 import { BS, JET_CAM_EL, JET_CAM_MIN_Y, JET_CAM_START_DIST, JET_CAM_START_EL, JET_CLOUD_SPEED, JET_COCKPIT_LOCAL, JET_COUNTER_APPROACH_DUR, JET_DISSIPATE_Y, JET_EVADE_DELAY, JET_SCATTER_EXTRA, MODEL_LABEL, SAM_CANISTER_START_ELEV, SAM_LAUNCH_ELEV, SAM_RAISE_DUR, SUBMERGED_Y, THREE, TRACK_LOOP, TRACK_PITCH, TYPE_LABEL, TYPE_SPEED, WEAPON_LABEL, assetUrl, clamp, clamp01, isIndirectWeapon, isMissileWeapon, lerp, mulberry32, smooth } from './shared';
-import { AUTOCANNON_FLIGHT, AUTOCANNON_INTERVAL, AUTOCANNON_ROUNDS, WEAPON_FLIGHT, aimAt, applySamLauncher, buildSide, formationCenter, formationR, isJetAirSpec, isShipSpec, jetPoseAt, leadUnit, makePhase, normalizeParams, pickKillSet, portMooring, prepareArmoredTemplate, prepareCarrierTemplate, prepareDestroyerTemplate, prepareHeliTemplate, prepareJetTemplate, prepareSamTemplate, prepareSpgTemplate, prepareSubmarineTemplate, prepareTankTemplate, sideAimY, sideAz, sideDir, sideModel, sideSpec, sph, updateSideVisibility } from './models';
+import { AUTOCANNON_FLIGHT, AUTOCANNON_INTERVAL, AUTOCANNON_ROUNDS, WEAPON_FLIGHT, aimAt, applySamLauncher, buildSide, formationCenter, formationR, isJetAirSpec, isShipSpec, jetPoseAt, leadUnit, makePhase, normalizeParams, pickKillSet, portMooring, prepareArmoredTemplate, prepareCarrierTemplate, prepareDestroyerTemplate, prepareFerryTemplate, prepareHeliTemplate, prepareMissileBoatTemplate, prepareTransportTemplate, prepareJetTemplate, prepareSamTemplate, prepareSpgTemplate, prepareSubmarineTemplate, prepareTankTemplate, sideAimY, sideAz, sideDir, sideModel, sideSpec, sph, updateSideVisibility } from './models';
 import { _p1, _p2, _p3, _v1, _v2, _v3, _v4, _vM, clearFlashes, spawnFlash, updateFlashes, updateParticleFactor } from './particles';
 import { applyQuality, lookAtCamera } from './renderer';
 import { SFX, sfxAutocannon, sfxExplosion, sfxRicochet, sfxSetPaused, sfxStartBattle, sfxStopAll, sfxThud, sfxUpdate, sfxVolley } from './sound';
@@ -206,6 +206,9 @@ export function predictedPos(unit, phase, atTime, out){
   out.y += unit.model==='carrier' ? 5.5
     : unit.model==='destroyer' ? 4.0
     : unit.model==='submarine' ? 1.6
+    : unit.model==='missile_boat' ? 2.2
+    : unit.model==='transport' ? 3.2
+    : unit.model==='ferry' ? 5.0
     : unit.model==='sam' ? 3.2
     : unit.type==='air' ? (unit.model==='heli' ? 1.6
         : unit.model==='jet' ? 1.7 : 0) : 1.3;
@@ -256,7 +259,10 @@ export function weaponLaunchPos(shooter, weapon, index){
   const dir=sideDir(shooter.side);
   const halfLen=shooter.model==='carrier' ? 36
     : shooter.model==='destroyer' ? 23
-    : shooter.model==='submarine' ? 12 : 4;
+    : shooter.model==='submarine' ? 12
+    : shooter.model==='missile_boat' ? 7
+    : shooter.model==='transport' ? 14
+    : shooter.model==='ferry' ? 20 : 4;
   const pos=shooter.group.position;
   if(weapon==='torpedo')
     return new THREE.Vector3(pos.x+dir*halfLen,
@@ -524,7 +530,10 @@ export function scheduleSecondaryExplosions(u){
   const delays=[0.35, 0.8, 1.3, 1.9];
   const offsets=u.model==='carrier' ? [-27, -9, 11, 28]
     : u.model==='destroyer' ? [-18, -6, 7, 18]
-    : u.model==='submarine' ? [-9, -3, 3, 9] : [-2.5, -0.8, 1.0, 2.6];
+    : u.model==='submarine' ? [-9, -3, 3, 9]
+    : u.model==='missile_boat' ? [-5, -2, 2, 5]
+    : u.model==='transport' ? [-11, -4, 4, 11]
+    : u.model==='ferry' ? [-16, -5, 6, 16] : [-2.5, -0.8, 1.0, 2.6];
   delays.forEach((d, i) => BS.scheduledFx.push(
     { t:BS.simTime + d, unit:u, offset:offsets[i], index:i }));
 }
@@ -534,15 +543,19 @@ export function triggerSecondaryExplosion(ev){
   const ax=Math.cos(yaw), az=-Math.sin(yaw);       // 船首方向
   const lx=-az, lz=ax;                              // 横方向
   const lat=(Math.random()-0.5)*(u.model==='carrier' ? 6
-    : u.model==='destroyer' ? 3 : u.model==='submarine' ? 1.5 : 1);
+    : u.model==='destroyer' ? 3 : u.model==='submarine' ? 1.5
+    : u.model==='missile_boat' ? 1.2 : u.model==='transport' ? 2
+    : u.model==='ferry' ? 3 : 1);
   const pos=new THREE.Vector3(
     u.group.position.x + ax*ev.offset + lx*lat,
     u.submerged ? u.group.position.y+1.5
       : Math.max(1.2, u.group.position.y + (u.model==='carrier' ? 6
-        : u.model==='destroyer' ? 4 : u.model==='submarine' ? 2 : 1.5)),
+        : u.model==='destroyer' ? 4 : u.model==='submarine' ? 2
+        : u.model==='missile_boat' ? 2.4 : u.model==='transport' ? 3.6
+        : u.model==='ferry' ? 5.5 : 1.5)),
     u.group.position.z + az*ev.offset + lz*lat);
   if(u.submerged) underwaterImpactFx(pos, 1.4);
-  const big=u.model==='carrier' || u.model==='destroyer' || u.model==='submarine';
+  const big=['carrier','destroyer','submarine','missile_boat','transport','ferry'].includes(u.model);
   spawnFlash(pos, big ? 15 : 8, 0.22);
   const nf=big ? 70 : 36;
   for(let k=0;k<nf;k++){
@@ -743,6 +756,9 @@ export function updateCamera(){
       const muzzleDist = atkModel==='carrier' ? 17
         : atkModel==='destroyer' ? 12
         : atkModel==='submarine' ? 7
+        : atkModel==='missile_boat' ? 5
+        : atkModel==='transport' ? 8
+        : atkModel==='ferry' ? 11
         : atkModel==='heli' ? 5.0
         : atkModel==='jet' ? 7.0
         : atkModel==='sam' ? 8.0
@@ -795,7 +811,10 @@ export function updateCamera(){
       aim=_v2.clone();
       const dist=sideModel(phase.defSide)==='carrier' ? 52
         : sideModel(phase.defSide)==='destroyer' ? 40
-        : sideModel(phase.defSide)==='submarine' ? 28 : 24;
+        : sideModel(phase.defSide)==='submarine' ? 28
+        : sideModel(phase.defSide)==='missile_boat' ? 22
+        : sideModel(phase.defSide)==='transport' ? 32
+        : sideModel(phase.defSide)==='ferry' ? 44 : 24;
       const off = phase.defSide==='B'
         ? new THREE.Vector3(-dist*0.92, defSubmerged ? -0.5 : 15, 22)
         : new THREE.Vector3(dist*0.45, defSubmerged ? -0.5 : 16, dist*0.85);
@@ -807,11 +826,17 @@ export function updateCamera(){
       const defModel = sideModel(phase.defSide);
       aim.y+=defModel==='carrier' ? 5.5 : defModel==='destroyer' ? 4.0
         : defModel==='submarine' ? 1.6
+        : defModel==='missile_boat' ? 2.2
+        : defModel==='transport' ? 3.2
+        : defModel==='ferry' ? 5.0
         : defModel==='sam' ? 3.2
         : defModel==='jet' ? 1.7 : 1.4;
       const dist=defModel==='carrier' ? 52
         : defModel==='destroyer' ? 40
         : defModel==='submarine' ? 28
+        : defModel==='missile_boat' ? 22
+        : defModel==='transport' ? 32
+        : defModel==='ferry' ? 44
         : defModel==='heli' ? 20+phase.kills*3
         : defModel==='jet' ? 30+phase.kills*2
         : defModel==='sam' ? 18+phase.kills*2
@@ -821,17 +846,26 @@ export function updateCamera(){
         : defSubmerged ? -0.5
         : sideModel(phase.defSide)==='carrier' ? 15
         : sideModel(phase.defSide)==='destroyer' ? 12
-        : sideModel(phase.defSide)==='submarine' ? 8 : 3.5;
+        : sideModel(phase.defSide)==='submarine' ? 8
+        : sideModel(phase.defSide)==='missile_boat' ? 6
+        : sideModel(phase.defSide)==='transport' ? 10
+        : sideModel(phase.defSide)==='ferry' ? 13 : 3.5;
       const off = phase.defSide==='B'
         ? new THREE.Vector3(-dist*0.92, offY,
             sideModel(phase.defSide)==='carrier' ? 22
               : sideModel(phase.defSide)==='destroyer' ? 18
-              : sideModel(phase.defSide)==='submarine' ? 12 : 4.6)
+              : sideModel(phase.defSide)==='submarine' ? 12
+              : sideModel(phase.defSide)==='missile_boat' ? 9
+              : sideModel(phase.defSide)==='transport' ? 14
+              : sideModel(phase.defSide)==='ferry' ? 19 : 4.6)
         : new THREE.Vector3(dist*0.45,
             defJet || defSubmerged ? offY
               : sideModel(phase.defSide)==='carrier' ? 16
               : sideModel(phase.defSide)==='destroyer' ? 13
-              : sideModel(phase.defSide)==='submarine' ? 9 : 4.2,
+              : sideModel(phase.defSide)==='submarine' ? 9
+              : sideModel(phase.defSide)==='missile_boat' ? 7
+              : sideModel(phase.defSide)==='transport' ? 11
+              : sideModel(phase.defSide)==='ferry' ? 14 : 4.2,
             dist*0.85);
       endPos=aim.clone().add(off);
     } else {
@@ -1152,9 +1186,13 @@ export function step(dt){
         u.smokeAcc-=interval;
         const p=u.group.position;
         const shipSpread=u.model==='carrier' ? 34
-          : u.model==='destroyer' ? 22 : u.model==='submarine' ? 12 : 1.6;
+          : u.model==='destroyer' ? 22 : u.model==='submarine' ? 12
+          : u.model==='missile_boat' ? 7 : u.model==='transport' ? 14
+          : u.model==='ferry' ? 20 : 1.6;
         const smokeY=p.y+(u.model==='carrier' ? 8.5
-          : u.model==='destroyer' ? 5.5 : u.model==='submarine' ? 2.5 : 2.3);
+          : u.model==='destroyer' ? 5.5 : u.model==='submarine' ? 2.5
+          : u.model==='missile_boat' ? 3.2 : u.model==='transport' ? 4.5
+          : u.model==='ferry' ? 7 : 2.3);
         if(u.submerged){
           // 潜航中の損傷は黒煙・炎ではなく、水面へ上がる泡で表す
           BS.smokePool.spawn(p.x+(Math.random()-0.5)*shipSpread, p.y+2.0,
@@ -1166,7 +1204,9 @@ export function step(dt){
         }
         BS.smokePool.spawn(p.x+(Math.random()-0.5)*shipSpread, smokeY,
           p.z+(Math.random()-0.5)*(u.model==='carrier'?9
-            : u.model==='destroyer'?5:u.model==='submarine'?3:1.6),
+            : u.model==='destroyer'?5:u.model==='submarine'?3
+            : u.model==='missile_boat'?2:u.model==='transport'?3.5
+            : u.model==='ferry'?5:1.6),
           (Math.random()-0.5)*0.5,1.7+Math.random()*0.7,(Math.random()-0.5)*0.5,
           3.2,damagedShip?2.0:1.2,4.6,0.05,0.05,0.05,0.55,0.7,0.5);
         if(damagedShip && u.damageRatio>0.35 && Math.random()<u.damageRatio){
@@ -1232,6 +1272,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 const PREPARE = {
   tank: prepareTankTemplate, spg: prepareSpgTemplate, carrier: prepareCarrierTemplate,
   destroyer: prepareDestroyerTemplate, submarine: prepareSubmarineTemplate,
+  missile_boat: prepareMissileBoatTemplate, transport: prepareTransportTemplate,
+  ferry: prepareFerryTemplate,
   heli: prepareHeliTemplate, jet: prepareJetTemplate, sam: prepareSamTemplate,
   armored: prepareArmoredTemplate,
 };

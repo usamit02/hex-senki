@@ -24,6 +24,9 @@ const MODEL_MAP: Record<string, BattleModel> = {
   carrier: 'carrier',
   destroyer: 'destroyer',
   submarine: 'submarine',
+  missile_boat: 'missile_boat',
+  transport_ship: 'transport',
+  ferry: 'ferry',
 };
 
 /**

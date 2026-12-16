@@ -30,18 +30,19 @@ export const isIndirectWeapon = w => w==='indirect' || w==='missileIndirect';
 export const TYPE_SPEED = { ground:6.0, air:12.0, ship:2.5, infantry:0 };
 export const MODEL_LABEL = { tank:'10式戦車', heli:'AH-1S', spg:'99式自走砲', carrier:'空母',
   destroyer:'護衛艦（まや型）', submarine:'潜水艦',
+  missile_boat:'ミサイル艇（はやぶさ）', transport:'輸送艦（みうら）', ferry:'フェリー',
   jet:'戦闘機（F-35B）', sam:'03式中距離地対空誘導弾', armored:'25式警戒偵察車' };
 // 武装の既定はモデル連動（手動で武装を選んだ後は上書きしない）
 export const MODEL_DEFAULT_WEAPON = { tank:'cannon', heli:'missile', spg:'indirect',
   carrier:'missileIndirect', destroyer:'missileIndirect',
-  submarine:'torpedo',
+  submarine:'torpedo', missile_boat:'missileIndirect', transport:'cannon', ferry:'autocannon',
   jet:'missile', sam:'missileIndirect',
   armored:'autocannon' };
 export const defaultWeaponForModel = model => MODEL_DEFAULT_WEAPON[model] || 'cannon';
 export const CARRIER_SCALE = 0.32;  // 空母実寸248.8mをシーン用に縮小（全長約79.6m）
 export const DESTROYER_SCALE = CARRIER_SCALE;  // 護衛艦も同じ縮尺（実寸161m→全長約51.5m）
 export const SUBMARINE_SCALE = CARRIER_SCALE;  // 潜水艦も同じ縮尺（全長84m→全長約26.9m）
-export const SHIP_MODELS = ['carrier','destroyer','submarine'];
+export const SHIP_MODELS = ['carrier','destroyer','submarine','missile_boat','transport','ferry'];
 export const isShipModel = model => SHIP_MODELS.includes(model);
 // 潜水艦が魚雷を撃つ場合（相手の爆雷を受ける場合も含む）は潜航状態で
 // 描写する。海面y=0に対して船体全体が水面下に入る深さ
@@ -93,8 +94,8 @@ export const JET_SCREEN_DIRS = [
 export const JET_EVADE_DELAY = 0.3;
 export const JET_SCATTER_EXTRA = 2.6;
 export const JET_SCATTER_SCALE = 0.34;  // 全機が画面外へ出ない程度の離散量
-export const MODEL_SPACING = { tank:8, heli:16, spg:11, carrier:0, destroyer:0, submarine:0, jet:15, sam:9, armored:8 };  // 横間隔（AH-1Sはローター直径13.4m、99式は全長12.43m、F-35Bは全幅10.79mのため広げる）
-export const MODEL_ROW_GAP = { tank:10, heli:16, spg:14, carrier:0, destroyer:0, submarine:0, jet:18, sam:15, armored:11 };  // 列間隔（99式・F-35B・03式は全長が長いため広げる）
+export const MODEL_SPACING = { tank:8, heli:16, spg:11, carrier:0, destroyer:0, submarine:0, missile_boat:0, transport:0, ferry:0, jet:15, sam:9, armored:8 };  // 横間隔（AH-1Sはローター直径13.4m、99式は全長12.43m、F-35Bは全幅10.79mのため広げる）
+export const MODEL_ROW_GAP = { tank:10, heli:16, spg:14, carrier:0, destroyer:0, submarine:0, missile_boat:0, transport:0, ferry:0, jet:18, sam:15, armored:11 };  // 列間隔（99式・F-35B・03式は全長が長いため広げる）
 export const TRACK_PITCH = { tank:0.1976, spg:0.1986 };     // 履帯リンクのピッチ（明暗スクロールの周期）
 export const TRACK_LOOP = { tank:1.581, spg:1.589, armored:3.644 };  // Drive1ループで進む距離（戦車・99式はリンク8コマ分、25式は車輪1回転＝円周）
 
@@ -113,8 +114,8 @@ export const BS = {
   terrainStats: { active:false, seed:null, atk:null, def:null, around:[], extraTrees:0, bgBuildings:0, checksum:0,
     treesVisible:0, treesHidden:0, grassHidden:0, marshTrees:0, marshExtraTrees:0,
     roadPlan:null, roadSegments:0, roadStreetTrees:0, riverPlan:null, riverSegments:0, facilities:[] },
-  templates: { tank:null, heli:null, spg:null, carrier:null, destroyer:null, submarine:null, jet:null, sam:null, armored:null },
-  clips: { tank:null, heli:null, spg:null, carrier:null, destroyer:null, submarine:null, jet:null, sam:null, armored:null },
+  templates: { tank:null, heli:null, spg:null, carrier:null, destroyer:null, submarine:null, missile_boat:null, transport:null, ferry:null, jet:null, sam:null, armored:null },
+  clips: { tank:null, heli:null, spg:null, carrier:null, destroyer:null, submarine:null, missile_boat:null, transport:null, ferry:null, jet:null, sam:null, armored:null },
   units: { A:[], B:[] }, phases: [], projectiles: [], scheduledFx: [],
   unitGroup: null, projGroup: null,
   simTime: 0, T_END: 0, paused: false, playing: false, ended: false,

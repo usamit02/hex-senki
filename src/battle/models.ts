@@ -1,6 +1,6 @@
 // @ts-nocheck
 // テストページ(battle_param_test.html)からの移植。公開APIの型は types.ts / index.ts 側。
-import { BS, CARRIER_SCALE, DESTROYER_SCALE, JET_ALT, JET_SCATTER_SCALE, JET_SCREEN_DIRS, MODEL_ROW_GAP, MODEL_SPACING, SAM_CANISTER_START_ELEV, SAM_LAUNCH_ELEV, SUBMARINE_SCALE, THREE, TRACK_PITCH, clamp, clamp01, defaultWeaponForModel, isIndirectWeapon, isShipModel, lerp, mulberry32, smooth } from './shared';
+import { BS, CARRIER_SCALE, JET_ALT, JET_SCATTER_SCALE, JET_SCREEN_DIRS, MODEL_ROW_GAP, MODEL_SPACING, SAM_CANISTER_START_ELEV, SAM_LAUNCH_ELEV, THREE, TRACK_PITCH, clamp, clamp01, defaultWeaponForModel, isIndirectWeapon, isShipModel, lerp, mulberry32, smooth } from './shared';
 import { collectMergeItems, makeUnitMaterial, mergeMeshes } from './merge';
 import { currentPhase } from './scene';
 export function sph(r,azDeg,elDeg,out){
@@ -12,6 +12,9 @@ export function formationR(count, model){
   if(model==='carrier') return 64;  // 縮尺0.32で全長約79.6mの1隻が収まる距離
   if(model==='destroyer') return 46;  // 縮尺0.32で全長約51.5mの1隻が収まる距離
   if(model==='submarine') return 30;  // 縮尺0.32で全長約26.9mの1隻が収まる距離
+  if(model==='missile_boat') return 22;  // 縮尺0.32で全長約16.0mの1隻が収まる距離
+  if(model==='transport') return 34;  // 縮尺0.32で全長約31.4mの1隻が収まる距離
+  if(model==='ferry') return 48;  // 全長約140m相当に正規化し縮尺0.32で約44.8m
   const cols=Math.ceil(count/2), width=Math.max(0,(cols-1)*MODEL_SPACING[model||'tank']);
   if(model==='heli') return 20 + width*0.78;
   if(model==='jet') return 24 + width*0.78;  // 10機で約71m（全長15.6m・横間隔15m）
@@ -30,7 +33,9 @@ export function sideSpec(side){
 }
 export function sideAimY(side){
   const m = sideModel(side);
-  return m==='carrier' ? 5.5 : m==='destroyer' ? 4.0 : m==='submarine' ? 1.6 : m==='sam' ? 3.2 : m==='armored' ? 1.2 : 1.0;
+  return m==='carrier' ? 5.5 : m==='destroyer' ? 4.0 : m==='submarine' ? 1.6
+    : m==='missile_boat' ? 2.2 : m==='transport' ? 3.2 : m==='ferry' ? 5.0
+    : m==='sam' ? 3.2 : m==='armored' ? 1.2 : 1.0;
 }
 export function sideModel(side){
   if(!BS.currentParams) return 'tank';
@@ -133,6 +138,49 @@ export function prepareCarrierTemplate(sceneRoot){
   return sceneRoot;
 }
 export function prepareDestroyerTemplate(sceneRoot){
+  return prepareShipTemplate(sceneRoot, [
+    [161, 10, 21, 0, 3, 0],         // 船体
+    [72, 18, 20, 4, 16, 0],         // 上部構造
+    [10, 20, 8, 18, 35, 0]]);       // マスト
+}
+export function prepareMissileBoatTemplate(sceneRoot){
+  return prepareShipTemplate(sceneRoot, [
+    [50, 4, 8.4, 0, 1, 0],          // 船体
+    [16, 6, 7, 2, 5, 0],            // 艦橋
+    [3, 9, 3, 6, 11, 0]]);          // マスト
+}
+export function prepareTransportTemplate(sceneRoot){
+  return prepareShipTemplate(sceneRoot, [
+    [98, 8, 14, 0, 2, 0],           // 船体
+    [30, 10, 12, -6, 9, 0],         // 艦橋・上部構造
+    [4, 12, 4, 2, 18, 0]]);         // マスト
+}
+export function prepareFerryTemplate(sceneRoot){
+  // フェリーGLBは素のSketchfabモデルで、寸法・向き・原点が他艦と違う。
+  // マテリアル統合後に全長約140m相当へ正規化し、中心と喫水を合わせる
+  prepareShipTemplate(sceneRoot, []);
+  const box = new THREE.Box3().setFromObject(sceneRoot);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const inner = new THREE.Group();
+  inner.name = 'FerryNormalized';
+  for(const child of [...sceneRoot.children]) inner.add(child);
+  const length = Math.max(size.x, size.z);
+  const s = length > 0 ? 140 / length : 1;
+  inner.scale.setScalar(s);
+  if(size.z > size.x) inner.rotation.y = Math.PI / 2;
+  inner.position.set(-center.x * s, -box.min.y * s - 6, -center.z * s);
+  if(size.z > size.x){
+    // 回転後はローカルz中心がワールドxへ移るため中心合わせを回し直す
+    inner.position.set(center.z * s, -box.min.y * s - 6, -center.x * s);
+  }
+  sceneRoot.add(inner);
+  sceneRoot.add(makeShadowProxy([
+    [140, 10, 22, 0, 2, 0],         // 船体
+    [90, 14, 20, -8, 12, 0]]));     // 上部構造
+  return sceneRoot;
+}
+function prepareShipTemplate(sceneRoot, shadowBoxes){
   // 護衛艦は添付GLBを約1.9MBへ変換したもの（約25.5万三角形。
   // 繰り返し部品はインスタンスのまま残っている）を使うため、
   // 部品のままでは描画命令数が多すぎる。マテリアル単位で頂点を
@@ -198,7 +246,7 @@ export function prepareDestroyerTemplate(sceneRoot){
     geo.setAttribute('uv', new THREE.BufferAttribute(g.uv, 2));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, g.material);
-    mesh.name = 'MergedDestroyer_' + (g.material.name || 'material');
+    mesh.name = 'MergedShip_' + (g.material.name || 'material');
     mesh.frustumCulled = true;
     sceneRoot.add(mesh);
   }
@@ -207,10 +255,7 @@ export function prepareDestroyerTemplate(sceneRoot){
   const aimPivot = new THREE.Object3D(); aimPivot.name = 'AimPivot';
   sceneRoot.add(aimPivot);
   // 影プロキシは実寸座標で置き、ユニット側の縮尺（0.32）で一緒に縮む
-  sceneRoot.add(makeShadowProxy([
-    [161, 10, 21, 0, 3, 0],         // 船体
-    [72, 18, 20, 4, 16, 0],         // 上部構造
-    [10, 20, 8, 18, 35, 0]]));      // マスト
+  if(shadowBoxes.length) sceneRoot.add(makeShadowProxy(shadowBoxes));
   return sceneRoot;
 }
 export function prepareSubmarineTemplate(sceneRoot){
@@ -364,7 +409,7 @@ export function buildUnit(side, spec, row, col, zPos, rng){
   // 統合メッシュ（キャタピラ／新モデルの静止部）だけ1両専用マテリアル
   // （明暗スクロール・残骸の黒変色用）。半透明統合部は別マテリアル
   const isMergedModel = ['jet','sam','armored'].includes(model);
-  const trackMaterial = (model==='heli' || model==='carrier' || model==='destroyer' || model==='submarine')
+  const trackMaterial = (model==='heli' || isShipModel(model))
     ? null : makeUnitMaterial(TRACK_PITCH[model],
         isMergedModel ? { doubleSide:true } : null);
   const mergedGlassMaterial = isMergedModel
@@ -394,7 +439,8 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     turret=root.getObjectByName('GunTurret');
     turret.rotation.order='YZX';  // 旋回(Y)→俯仰(Z)の順に効かせる
     pivot=turret;
-    muzzle=root.getObjectByName('Muzzle');
+    // フェリー等、武装マーカーの無い艦船は照準ダミーを発射点の代わりにする
+    muzzle=root.getObjectByName('Muzzle') || turret;
     missileL=root.getObjectByName('MissileL');
     missileR=root.getObjectByName('MissileR');
     rotorDisc=root.getObjectByName('RotorDisc');
@@ -430,14 +476,15 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     barrelParts=[];
     wheels=[];
     root.traverse(n=>{ if(/^Wheel_\d+_[LR]$/.test(n.name)) wheels.push(n); });
-  } else if(model==='carrier' || model==='destroyer' || model==='submarine'){
+  } else if(isShipModel(model)){
     // 護衛艦の照準はダミーで受け、艦自体は回さない
     // （ミサイルは前部VLSの MissileL/R から交互に発射）
     turret=model==='carrier'
       ? (root.getObjectByName('CIWS_Fwd') || root)
       : root.getObjectByName('AimPivot');
     pivot=turret;
-    muzzle=root.getObjectByName('Muzzle');
+    // フェリー等、武装マーカーの無い艦船は照準ダミーを発射点の代わりにする
+    muzzle=root.getObjectByName('Muzzle') || turret;
     missileL=root.getObjectByName(model==='carrier' ? 'SeaRAM_Fwd' : 'MissileL');
     missileR=root.getObjectByName(model==='carrier' ? 'SeaRAM_Aft' : 'MissileR');
     barrelParts=[];
@@ -455,16 +502,14 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     }
   }
   const rowGap = MODEL_ROW_GAP[model];
-  const x = (model==='carrier' || model==='destroyer' || model==='submarine') ? (side==='A'?-64:64)
+  const x = isShipModel(model) ? (side==='A'?-64:64)
     : side==='A' ? (row===0?-65:-65-rowGap) : (row===0?60:60+rowGap);
   let baseY=0;
   if(type==='air') baseY = model==='jet'
     ? JET_ALT + row*4 + (col%3)*2   // 戦闘機は高空（55m前後）
     : 16 + row*3 + (col%3)*1.5;     // AH-1Sは従来どおり低空
-  if(type==='ship') baseY=(model==='carrier' || model==='destroyer' || model==='submarine') ? 0 : -0.4;
-  if(model==='carrier') root.scale.setScalar(CARRIER_SCALE);
-  if(model==='destroyer') root.scale.setScalar(DESTROYER_SCALE);
-  if(model==='submarine') root.scale.setScalar(SUBMARINE_SCALE);
+  if(type==='ship') baseY=isShipModel(model) ? 0 : -0.4;
+  if(isShipModel(model)) root.scale.setScalar(CARRIER_SCALE);  // 艦船は全て同じ縮尺0.32
   root.position.set(x, baseY, zPos);
   if(side==='B') root.rotation.y=Math.PI;
   const u={ side, type, model, row, col, group:root, turret, pivot, muzzle,
@@ -496,6 +541,9 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     aimHeight: model==='carrier' ? 6.5
       : model==='destroyer' ? 4.5
       : model==='submarine' ? 1.8
+      : model==='missile_boat' ? 2.4
+      : model==='transport' ? 3.6
+      : model==='ferry' ? 5.5
       : model==='heli' ? 1.0
       : model==='spg' ? 3.0
       : model==='jet' ? 1.7
@@ -584,7 +632,7 @@ export function buildUnit(side, spec, row, col, zPos, rng){
 export function buildSide(side, spec, rng){
   const list=[];
   // 艦船は機数の概念がなく1隻だけ描写する（空母・護衛艦・潜水艦モデル選択時も1隻）
-  if(spec.type==='ship' || spec.model==='carrier' || spec.model==='destroyer' || spec.model==='submarine'){
+  if(spec.type==='ship' || isShipModel(spec.model)){
     const u=buildUnit(side, spec, 0, 0, 0, rng);
     BS.unitGroup.add(u.group);
     list.push(u);
@@ -630,7 +678,7 @@ export function aimAt(u, targetPos, weapon){
     // ランチャーを立てる（空母はSeaRAM自体が傾かないため控えめに。
     // 03式はキャニスターを発射角70°まで立ててから発射し、
     // 戦闘機は機体水平のまま発射する）
-    u.aimElev = (u.model==='carrier' || u.model==='destroyer' || u.model==='submarine') ? 0.12
+    u.aimElev = isShipModel(u.model) ? 0.12
       : u.model==='sam' ? SAM_LAUNCH_ELEV : 0.9;
   else if(weapon==='missile') u.aimElev=0.12;
   else if(weapon==='torpedo') u.aimElev=0;
@@ -692,8 +740,7 @@ export function normalizeParams(params){
 // 約79.6m・護衛艦全長約51.5mは岸壁長132m・水域の奥行き62mに収まる）。
 // 地形背景が無効（植生オフ含む）な場合や背景ヘックスの港では停泊させない
 export function portMooring(side, spec){
-  if(spec.type!=='ship' && spec.model!=='carrier'
-     && spec.model!=='destroyer' && spec.model!=='submarine') return null;
+  if(spec.type!=='ship' && !isShipModel(spec.model)) return null;
   const role = side==='A' ? 'atk' : 'def';
   const zone = BS.currentFacilityZones.find(z => z.kind==='port'
     && z.patch.role===role && !z.simplified);

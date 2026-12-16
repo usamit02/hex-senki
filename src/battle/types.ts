@@ -10,7 +10,8 @@ export type BattleType = 'ground' | 'air' | 'ship' | 'infantry';
 
 export type BattleModel =
   | 'tank' | 'heli' | 'spg' | 'carrier' | 'destroyer'
-  | 'submarine' | 'jet' | 'sam' | 'armored';
+  | 'submarine' | 'jet' | 'sam' | 'armored'
+  | 'missile_boat' | 'transport' | 'ferry';
 
 export type BattleWeapon =
   | 'cannon' | 'missile' | 'autocannon' | 'indirect'
