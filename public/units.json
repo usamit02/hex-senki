@@ -505,7 +505,7 @@
         }
       ]
     },
-    "sea_missile": {
+    "sea_missile_boat": {
       "name": "ミサイル艇",
       "short": "ミ",
       "hp": 10,
@@ -515,7 +515,7 @@
       "fuel": 100,
       "domain": "sea",
       "category": "ship",
-      "model": "missile",
+      "model": "missile_boat",
       "canCapture": false,
       "moveSfx": "ship",
       "weapons": [
