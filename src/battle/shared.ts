@@ -31,7 +31,7 @@ export const TYPE_SPEED = { ground:6.0, air:12.0, ship:2.5, infantry:0 };
 export const MODEL_LABEL = { tank:'10式戦車', heli:'AH-1S', spg:'99式自走砲', carrier:'空母',
   destroyer:'護衛艦（まや型）', submarine:'潜水艦',
   missile_boat:'ミサイル艇（はやぶさ）', transport:'輸送艦（みうら）', ferry:'フェリー',
-  jet:'戦闘機（F-35B）', sam:'03式中距離地対空誘導弾', armored:'25式警戒偵察車' };
+  jet:'戦闘機（F-35B）', sam:'03式中距離地対空誘導弾', armored:'87式偵察警戒車' };
 // 武装の既定はモデル連動（手動で武装を選んだ後は上書きしない）
 export const MODEL_DEFAULT_WEAPON = { tank:'cannon', heli:'missile', spg:'indirect',
   carrier:'missileIndirect', destroyer:'missileIndirect',

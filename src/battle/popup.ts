@@ -2,7 +2,9 @@
  * プレイヤー攻撃時の確認ポップアップ。
  * 双方の撃破数及び残数(艦船はダメージと残HP)を表示し、
  * OK(アニメーションなしで攻撃)／アニメーション(戦闘シーン再生)／
- * キャンセル(状態を変えない)を選ばせる。表示時点では計算のみで、
+ * キャンセル(状態を変えない)を選ばせる。戦闘シーンの無い組み合わせ
+ * (歩兵・トラック等)ではアニメーションボタンを出さず OK／キャンセルのみ。
+ * 表示時点では計算のみで、
  * 状態への反映は呼び出し側が OK／アニメーション確定時に行う。
  */
 import type { Game, Unit } from '../game/types';
@@ -51,6 +53,7 @@ function ensureDialog(): HTMLDivElement {
 /** 攻撃確認ポップアップを表示し、選択結果を返す */
 export function confirmAttack(
   g: Game, a: Unit, d: Unit, f: BattleForecast,
+  opts: { animation?: boolean } = {},
 ): Promise<AttackChoice> {
   const el = ensureDialog();
   const body = el.querySelector('#battle-confirm-body');
@@ -65,6 +68,8 @@ export function confirmAttack(
       hpRow(d.side, d.hp, f.defHpAfter) +
       '</div>';
   }
+  const animBtn = el.querySelector<HTMLButtonElement>('button[data-choice="animation"]');
+  if (animBtn) animBtn.style.display = opts.animation === false ? 'none' : '';
   el.hidden = false;
   el.style.display = 'flex';
   return new Promise((resolve) => {

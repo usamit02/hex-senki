@@ -1264,19 +1264,21 @@ renderer.setCameraMoveHandler(() => {
 });
 
 /**
- * プレイヤー攻撃の横取り。戦闘シーン対象なら確認ポップアップを出し、
- * OK／アニメーションで初めて状態へ反映する(キャンセルでは状態不変)。
- * 下ペインoff・対象外ユニット(歩兵・トラック・補給車等)は従来どおり即時攻撃。
+ * プレイヤー攻撃の横取り。確認ポップアップを出し、OK／アニメーションで
+ * 初めて状態へ反映する(キャンセルでは状態不変)。戦闘シーンの無い
+ * 組み合わせ(歩兵・トラック・補給車等)ではアニメーションボタンなしで
+ * OK／キャンセルのみ表示する。下ペインoffでは従来どおり即時攻撃。
  */
 function onPlayerAttackRequest(attacker: Unit, defender: Unit): boolean {
   const g = current();
-  if (!isBattleSceneEnabled() || !canPlayBattleScene(g, attacker, defender)) return false;
+  if (!isBattleSceneEnabled()) return false;
+  const canAnimate = canPlayBattleScene(g, attacker, defender);
   const f = forecastBattle(g, attacker, defender);
   if (!f) return false;
   g.busy = true;
   void (async () => {
     try {
-      const choice = await confirmAttack(g, attacker, defender, f);
+      const choice = await confirmAttack(g, attacker, defender, f, { animation: canAnimate });
       if (choice === 'cancel') return;
       const params = choice === 'animation' ? buildBattleParams(g, attacker, defender, f) : null;
       attack(g, attacker, defender);

@@ -390,7 +390,7 @@ export function prepareArmoredTemplate(sceneRoot){
   const turret = sceneRoot.getObjectByName('Turret');
   const barrel = sceneRoot.getObjectByName('Barrel');
   const wheels = [];
-  sceneRoot.traverse(n => { if(/^Wheel_\d+_[LR]$/.test(n.name)) wheels.push(n); });
+  sceneRoot.traverse(n => { if(/^Wheel_(\d+_[LR]|[FMR][LR])$/.test(n.name)) wheels.push(n); });
   for(const wheel of wheels) mergePartition(wheel, [], 'Merged' + wheel.name);
   if(barrel) mergePartition(barrel, [], 'MergedBarrel');
   if(turret) mergePartition(turret,
@@ -475,7 +475,7 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     missileR=root.getObjectByName('MissileR');
     barrelParts=[];
     wheels=[];
-    root.traverse(n=>{ if(/^Wheel_\d+_[LR]$/.test(n.name)) wheels.push(n); });
+    root.traverse(n=>{ if(/^Wheel_(\d+_[LR]|[FMR][LR])$/.test(n.name)) wheels.push(n); });
   } else if(isShipModel(model)){
     // 護衛艦の照準はダミーで受け、艦自体は回さない
     // （ミサイルは前部VLSの MissileL/R から交互に発射）
@@ -498,7 +498,7 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     barrelParts = pivot.children.map(n => ({ node:n, baseX:n.position.x }));
     if(model==='armored'){
       wheels=[];
-      root.traverse(n=>{ if(/^Wheel_\d+_[LR]$/.test(n.name)) wheels.push(n); });
+      root.traverse(n=>{ if(/^Wheel_(\d+_[LR]|[FMR][LR])$/.test(n.name)) wheels.push(n); });
     }
   }
   const rowGap = MODEL_ROW_GAP[model];
