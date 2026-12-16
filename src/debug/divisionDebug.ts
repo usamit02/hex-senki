@@ -5,7 +5,7 @@
 * AI 側(latest/planner.ts)が師団編成直後に JSON 化可能な情報を送り、
 * メインスレッドが盤面ラベルと状況表下の一覧へ表示する。
 */
-import type { Game, Side, Unit} from '../game/types';
+import type { Cube, Game, Side, Unit} from '../game/types';
 
 export interface DivisionDebugUnit {
 /** セーブ形式 units 配列(生存ユニットのみ)のインデックス */
@@ -30,13 +30,18 @@ objectiveName: string;
 objectiveValue: number;
 /** 敵が目標へ到達する実移動コスト */
 enemyCost: number;
-escortName: string | null;
+objectiveAt: Cube;
 personalityName: string;
 deficits: string[];
 units: DivisionDebugUnit[];
 }>;
-/** 占領部隊の割り当て(師団外) */
-occupation: Array<{ unit: DivisionDebugUnit; objectiveName: string}>;
+/** 占領部隊の割り当て(師団外)。divId は護衛師団の番号 */
+occupation: Array<{
+unit: DivisionDebugUnit;
+objectiveName: string;
+objectiveAt: Cube;
+divId: number | null;
+}>;
 /** 師団にも占領割り当てにも入っていない自軍ユニット */
 unassigned: DivisionDebugUnit[];
 }
@@ -63,7 +68,7 @@ if (unit) labelOf.set(unit, `D${d.id}`);
 }
 for (const o of info.occupation) {
 const unit = alive[o.unit.index];
-if (unit) labelOf.set(unit, '占');
+if (unit) labelOf.set(unit, o.divId === null? '占': `占${o.divId}`);
 }
 renderDivisionDebugTable();
 }
@@ -71,6 +76,28 @@ renderDivisionDebugTable();
 /** 盤面ラベル(ユニット右上)。対象外は null */
 export function divisionLabel(u: Unit): string | null {
 return labelOf.get(u)?? null;
+}
+
+/** 目標ヘックス右上のラベル一覧(占領目標は占x、防衛目標はDx) */
+export function divisionHexLabels(): Array<{ at: Cube; text: string}> {
+if (!latest) return [];
+const byKey = new Map<string, { at: Cube; texts: string[]}>();
+const add = (at: Cube, text: string): void => {
+const k = `${at.x},${at.y},${at.z}`;
+const e = byKey.get(k)?? { at, texts: []};
+if (!e.texts.includes(text)) e.texts.push(text);
+byKey.set(k, e);
+};
+for (const o of latest.occupation) {
+add(o.objectiveAt, o.divId === null? '占': `占${o.divId}`);
+}
+for (const d of latest.divisions) {
+// 占領目標は占x表示を優先し、同じ番号のDxは重ねない
+const k = `${d.objectiveAt.x},${d.objectiveAt.y},${d.objectiveAt.z}`;
+if (byKey.get(k)?.texts.includes(`占${d.id}`)) continue;
+add(d.objectiveAt, `D${d.id}`);
+}
+return [...byKey.values()].map((e) => ({ at: e.at, text: e.texts.join('・')}));
 }
 
 const esc = (s: string): string =>
@@ -98,15 +125,14 @@ return;
 }
 const info = latest;
 const rows = info.divisions.map((d) => {
-const escort = d.escortName? `<br>護衛対象: ${esc(d.escortName)}`: '';
 const deficits = d.deficits.length? `<br>不足: ${d.deficits.map(esc).join('、')}`: '';
 const units = d.units.map(unitText).join('<br>') || '(なし)';
 return `<tr><th>D${d.id}</th><td>${d.objectiveKind === 'capture'? '占領': '防衛'}: ${esc(d.objectiveName)}` +
 ` (価値${Math.round(d.objectiveValue)} / 敵到達コスト${Number.isFinite(d.enemyCost)? Math.round(d.enemyCost): '∞'})` +
-`<br>師団長性格: ${esc(d.personalityName)}${escort}${deficits}</td><td>${units}</td></tr>`;
+`<br>師団長性格: ${esc(d.personalityName)}${deficits}</td><td>${units}</td></tr>`;
 }).join('');
 const occ = info.occupation.map((o) =>
-`<tr><th>占</th><td>占領: ${esc(o.objectiveName)}</td><td>${unitText(o.unit)}</td></tr>`).join('');
+`<tr><th>${o.divId === null? '占': `占${o.divId}`}</th><td>占領: ${esc(o.objectiveName)}</td><td>${unitText(o.unit)}</td></tr>`).join('');
 const unassigned = info.unassigned.length
 ? `<tr><th>-</th><td>未所属</td><td>${info.unassigned.map(unitText).join('<br>')}</td></tr>`: '';
 box.innerHTML =

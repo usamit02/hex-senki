@@ -9,7 +9,7 @@ import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
 import { createRenderer, setDivisionLabelProvider, type BoardCallbacks } from './view/render';
 // DEBUG(削除予定): 師団編成の可視化(ローカル実行時のみ)
-import { divisionLabel, isLocalDebug, renderDivisionDebugTable, setDivisionDebug, type DivisionDebugInfo } from './debug/divisionDebug';
+import { divisionHexLabels, divisionLabel, isLocalDebug, renderDivisionDebugTable, setDivisionDebug, type DivisionDebugInfo } from './debug/divisionDebug';
 import { UnitModelLayer } from './view/render3d';
 import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
@@ -59,7 +59,7 @@ if (!container) throw new Error('#game-container が見つかりません');
 const renderer = createRenderer(container);
 // DEBUG(削除予定): ローカル実行時のみ師団番号ラベルと一覧表を有効化する
 if (isLocalDebug()) {
-  setDivisionLabelProvider(divisionLabel);
+  setDivisionLabelProvider(divisionLabel, divisionHexLabels);
   renderDivisionDebugTable();
 }
 

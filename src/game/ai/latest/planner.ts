@@ -2099,11 +2099,18 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
         id: d.id, objectiveKind: d.objective.kind, objectiveName: d.objective.name,
         objectiveValue: d.objective.value, enemyCost: d.objective.enemyCost,
         escortName: d.escort ? g.defs[d.escort.kind].name : null,
+        objectiveAt: { x: d.objective.at.x, y: d.objective.at.y, z: d.objective.at.z },
         personalityName: d.personality.name,
         deficits: d.deficits.map((k) => g.defs[k]?.name ?? k),
         units: d.units.map(du),
       })),
-      occupation: [...occTargets.entries()].map(([u, o]) => ({ unit: du(u), objectiveName: o.name })),
+      occupation: [...occTargets.entries()].map(([u, o]) => ({
+        unit: du(u), objectiveName: o.name,
+        objectiveAt: { x: o.at.x, y: o.at.y, z: o.at.z },
+        // 護衛師団の番号(護衛対象が本人、無ければ同じ目標の師団)
+        divId: (divisions.find((d) => d.escort === u)
+          ?? divisions.find((d) => d.objective.at.x === o.at.x && d.objective.at.y === o.at.y && d.objective.at.z === o.at.z))?.id ?? null,
+      })),
       unassigned: alive.filter((u) => u.side === side && !assigned.has(u)).map(du),
     });
   }

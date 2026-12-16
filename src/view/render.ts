@@ -137,8 +137,13 @@ export const boardBridge: {
 
 // DEBUG(削除予定): 師団番号ラベルの供給元(ローカル実行時のみ main が設定する)
 let divisionLabelProvider: ((u: Unit) => string | null) | null = null;
-export function setDivisionLabelProvider(fn: ((u: Unit) => string | null) | null): void {
+let divisionHexLabelProvider: (() => Array<{ at: Cube; text: string }>) | null = null;
+export function setDivisionLabelProvider(
+  fn: ((u: Unit) => string | null) | null,
+  hexFn?: (() => Array<{ at: Cube; text: string }>) | null,
+): void {
   divisionLabelProvider = fn;
+  divisionHexLabelProvider = hexFn ?? null;
 }
 
 class BoardScene extends Phaser.Scene {
@@ -149,6 +154,7 @@ class BoardScene extends Phaser.Scene {
   private hpLayer: HTMLDivElement | null = null;
   private hpLabels = new Map<object, HTMLDivElement>();
   private divisionLabels = new Map<object, HTMLDivElement>(); // DEBUG(削除予定)
+  private divisionHexLabels = new Map<string, HTMLDivElement>(); // DEBUG(削除予定)
   /** fill を除いた実ヘックスのピクセル範囲(カメラ制限・全体図に使う) */
   private realBounds = { x: 0, y: 0, w: 0, h: 0 };
   /** カメラ変更通知用: 前フレームのスクロールとズーム */
@@ -483,6 +489,32 @@ class BoardScene extends Phaser.Scene {
       if (!alive.has(unit)) {
         label.remove();
         this.divisionLabels.delete(unit);
+      }
+    }
+    // DEBUG(削除予定): 目標ヘックス右上のラベル(占x / Dx)
+    const hexLabels = divisionHexLabelProvider?.() ?? [];
+    const hexAlive = new Set<string>();
+    for (const h of hexLabels) {
+      const k = `${h.at.x},${h.at.y},${h.at.z}`;
+      hexAlive.add(k);
+      let el = this.divisionHexLabels.get(k);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'division-label hex';
+        this.hpLayer.appendChild(el);
+        this.divisionHexLabels.set(k, el);
+      }
+      const p = toPixel(h.at, HEX_SIZE);
+      const sx = (p.x - wv.x) * cam.zoom + HEX_SIZE * 0.58 * cam.zoom;
+      const sy = (p.y - wv.y) * cam.zoom - HEX_SIZE * 0.60 * cam.zoom;
+      el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+      el.style.fontSize = `${fontPx}px`;
+      if (el.textContent !== h.text) el.textContent = h.text;
+    }
+    for (const [k, el] of this.divisionHexLabels) {
+      if (!hexAlive.has(k)) {
+        el.remove();
+        this.divisionHexLabels.delete(k);
       }
     }
     for (const [unit, label] of this.hpLabels) {
