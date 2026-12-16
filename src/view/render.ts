@@ -135,6 +135,12 @@ export const boardBridge: {
   paneInsets: { left: number; right: number };
 } = { game: null, cb: null, scene: null, onCameraMove: null, producePulse: false, paneInsets: { left: 0, right: 0 } };
 
+// DEBUG(削除予定): 師団番号ラベルの供給元(ローカル実行時のみ main が設定する)
+let divisionLabelProvider: ((u: Unit) => string | null) | null = null;
+export function setDivisionLabelProvider(fn: ((u: Unit) => string | null) | null): void {
+  divisionLabelProvider = fn;
+}
+
 class BoardScene extends Phaser.Scene {
   private gameRef: Game | null = null;
   private cb: BoardCallbacks | null = null;
@@ -142,6 +148,7 @@ class BoardScene extends Phaser.Scene {
   /** HP数字の DOM オーバーレイ(3Dモデルより手前に全ユニット分表示する) */
   private hpLayer: HTMLDivElement | null = null;
   private hpLabels = new Map<object, HTMLDivElement>();
+  private divisionLabels = new Map<object, HTMLDivElement>(); // DEBUG(削除予定)
   /** fill を除いた実ヘックスのピクセル範囲(カメラ制限・全体図に使う) */
   private realBounds = { x: 0, y: 0, w: 0, h: 0 };
   /** カメラ変更通知用: 前フレームのスクロールとズーム */
@@ -453,6 +460,30 @@ class BoardScene extends Phaser.Scene {
       const ratio = u.hp / g.defs[u.kind].hp;
       const cls = ratio <= 0.2 ? 'hp-label danger' : ratio <= 0.5 ? 'hp-label warn' : 'hp-label';
       if (label.className !== cls) label.className = cls;
+      // DEBUG(削除予定): 師団番号をユニット右上に表示する
+      const divText = divisionLabelProvider?.(u) ?? null;
+      let divLabel = this.divisionLabels.get(u);
+      if (divText && !divLabel) {
+        divLabel = document.createElement('div');
+        divLabel.className = 'division-label';
+        this.hpLayer.appendChild(divLabel);
+        this.divisionLabels.set(u, divLabel);
+      }
+      if (divLabel) {
+        divLabel.style.display = divText ? '' : 'none';
+        if (divText) {
+          const dy = (p.y - wv.y) * cam.zoom - HEX_SIZE * 0.60 * cam.zoom;
+          divLabel.style.transform = `translate(${sx.toFixed(1)}px, ${dy.toFixed(1)}px) translate(-50%, -50%)`;
+          divLabel.style.fontSize = `${fontPx}px`;
+          if (divLabel.textContent !== divText) divLabel.textContent = divText;
+        }
+      }
+    }
+    for (const [unit, label] of this.divisionLabels) {
+      if (!alive.has(unit)) {
+        label.remove();
+        this.divisionLabels.delete(unit);
+      }
     }
     for (const [unit, label] of this.hpLabels) {
       if (!alive.has(unit)) {

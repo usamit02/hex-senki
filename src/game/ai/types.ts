@@ -64,6 +64,8 @@ export interface PlanOptions {
   onAction?: (a: AiAction) => void;
   /** 逐次実行モードの打ち切り時刻(playTurn が設定する) */
   deadlineMs?: number;
+  /** DEBUG(削除予定): 師団編成の可視化用。JSON 化可能な情報を渡す */
+  onDebug?: (info: unknown) => void;
 }
 
 export interface PlanResult {

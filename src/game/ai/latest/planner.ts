@@ -2081,6 +2081,32 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
     for (const [inf, o] of strategy.assignments) occTargets.set(inf, o);
   }
   const divisions = buildDivisions(g, side, objectives, commander, g.turn, scopeUnits ?? undefined, occTargets, strategy);
+  // DEBUG(削除予定): 師団編成の可視化用情報をメインスレッドへ送る
+  if (opts.onDebug) {
+    const alive = g.units.filter((u) => u.hp > 0);
+    const idx = new Map(alive.map((u, i) => [u, i] as const));
+    const du = (u: Unit) => ({
+      index: idx.get(u) ?? -1, kindName: g.defs[u.kind].name, hp: u.hp,
+      threat: threatAt(g, side, u, u.kind),
+    });
+    const assigned = new Set<Unit>();
+    for (const d of divisions) for (const u of d.units) assigned.add(u);
+    for (const u of occTargets.keys()) assigned.add(u);
+    opts.onDebug({
+      side, turn: g.turn, mode,
+      phase: strategy?.phase ?? null, ahead: strategy?.ahead ?? null,
+      divisions: divisions.map((d) => ({
+        id: d.id, objectiveKind: d.objective.kind, objectiveName: d.objective.name,
+        objectiveValue: d.objective.value, enemyCost: d.objective.enemyCost,
+        escortName: d.escort ? g.defs[d.escort.kind].name : null,
+        personalityName: d.personality.name,
+        deficits: d.deficits.map((k) => g.defs[k]?.name ?? k),
+        units: d.units.map(du),
+      })),
+      occupation: [...occTargets.entries()].map(([u, o]) => ({ unit: du(u), objectiveName: o.name })),
+      unassigned: alive.filter((u) => u.side === side && !assigned.has(u)).map(du),
+    });
+  }
   const divOf = new Map<Unit, Division>();
   for (const d of divisions) for (const u of d.units) divOf.set(u, d);
   let seed = (opts.seed ?? 1) >>> 0;

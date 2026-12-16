@@ -29,6 +29,8 @@ export interface AiThinkRequest {
   stream?: boolean;
   /** 使う AI の版(ai/registry.ts の id)。両陣営で別々の AI を対決させられる */
   ai?: string;
+  /** DEBUG(削除予定): 師団編成情報を onDebug で受け取る */
+  debug?: boolean;
 }
 
 export interface AiThinkResult {
@@ -39,7 +41,7 @@ export interface AiThinkResult {
 /** Worker 側が Comlink で公開する API */
 export interface AiWorkerApi {
   ping(): Promise<string>;
-  think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void, onCheer?: (line: string) => void): Promise<AiThinkResult>;
+  think(req: AiThinkRequest, onNarration?: (line: string) => void, onAction?: (a: AiAction) => void, onCheer?: (line: string) => void, onDebug?: (info: unknown) => void): Promise<AiThinkResult>;
   /** プレイヤー側委任の「もう打ってよい」。進行中の思考を最良プランで打ち切る */
   requestStop(): Promise<void>;
 }

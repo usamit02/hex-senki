@@ -7,7 +7,9 @@ import { loadMap, loadMapFile, loadThemeUnitDefs, parseHexmap } from './game/dat
 import { addSave, applySave, deleteSave, fingerprintMap, listSaves, loadStoredMap, makeSaveData, type SaveData } from './game/save';
 import { setSaveScreenError, showSaveScreen } from './ui/savescreen';
 import { confirmSelected, describeHex, describeIncome, describeUnit, describeUnitCompact, handleHexClick, undoSelectedMove, type InputDeps } from './ui/input';
-import { createRenderer, type BoardCallbacks } from './view/render';
+import { createRenderer, setDivisionLabelProvider, type BoardCallbacks } from './view/render';
+// DEBUG(削除予定): 師団編成の可視化(ローカル実行時のみ)
+import { divisionLabel, isLocalDebug, renderDivisionDebugTable, setDivisionDebug, type DivisionDebugInfo } from './debug/divisionDebug';
 import { UnitModelLayer } from './view/render3d';
 import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
@@ -55,6 +57,11 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const container = document.getElementById('game-container');
 if (!container) throw new Error('#game-container が見つかりません');
 const renderer = createRenderer(container);
+// DEBUG(削除予定): ローカル実行時のみ師団番号ラベルと一覧表を有効化する
+if (isLocalDebug()) {
+  setDivisionLabelProvider(divisionLabel);
+  renderDivisionDebugTable();
+}
 
 // ユニットの3Dモデル表示層(読み込めた場合だけ有効になる)
 const modelLayer = new UnitModelLayer();
@@ -871,7 +878,7 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
   const thinkT0 = Date.now();
   try {
     const res = await aiPool.think(
-      { save, defs: g.defs, map: mapData, ...partial, stream: true },
+      { save, defs: g.defs, map: mapData, ...partial, stream: true, debug: isLocalDebug() },
       (line) => {
         // 状況読み上げ→戦略目標の順でそのまま喋る。以前はここで状況読み上げを
         // 待ち行列から外していたが、前ターンの残りの後ろに並んだ状況行まで消えてしまい、
@@ -880,6 +887,8 @@ async function requestPlan(g: Game, partial: Omit<AiThinkRequest, 'save' | 'defs
       },
       enqueue,
       (line) => { prepareCheer(g, line, channel); },
+      // DEBUG(削除予定)
+      isLocalDebug() ? (info) => setDivisionDebug(g, info as DivisionDebugInfo) : undefined,
     );
     // 逐次実行でなかった場合(念のための互換): 残りの行動をキューへ入れる
     for (const a of res.actions) enqueue(a);
