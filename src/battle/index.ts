@@ -109,6 +109,9 @@ export async function playBattleScene(
   params: BattleParams, hooks: BattleSceneHooks = {},
 ): Promise<void> {
   const ov = ensureOverlay();
+  // 前回の最後の場面が残った canvas を見せない。新しい戦闘の
+  // 最初のフレームが描画されるまで隠し、読み込み中表示だけ出す
+  ov.canvasBox.style.visibility = 'hidden';
   ov.root.hidden = false;
   ov.message.hidden = true;
   ov.message.style.display = 'none';
@@ -132,6 +135,7 @@ export async function playBattleScene(
         ov.skipBtn.disabled = !v;
       },
       setPausedLabel: (v) => { ov.pauseBtn.textContent = v ? '再開' : '一時停止'; },
+      onFirstFrame: () => { ov.canvasBox.style.visibility = 'visible'; },
     };
     engine.initBattleScene(ov.canvasBox, displayHooks);
     await Promise.all([
@@ -160,6 +164,7 @@ export async function playBattleScene(
   } catch (e) {
     console.error('戦闘シーンの再生に失敗しました', e);
   } finally {
+    ov.canvasBox.style.visibility = 'hidden';
     ov.root.hidden = true;
     hooks.onEnd?.();
   }

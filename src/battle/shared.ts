@@ -124,6 +124,6 @@ export const BS = {
   vegReady: false, vegPromise: null, modelPromises: {},
   hooks: {
     setPhase: (_t) => {}, setNames: (_t) => {}, setMessage: (_t) => {},
-    setControlsEnabled: (_v) => {}, setPausedLabel: (_v) => {},
+    setControlsEnabled: (_v) => {}, setPausedLabel: (_v) => {}, onFirstFrame: () => {},
   },
 };

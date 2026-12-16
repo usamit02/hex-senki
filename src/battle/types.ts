@@ -79,4 +79,6 @@ export interface BattleHooks {
   setMessage(text: string | null): void;
   setControlsEnabled(enabled: boolean): void;
   setPausedLabel(paused: boolean): void;
+  /** 新しい戦闘の最初のフレームを描画した直後に呼ばれる */
+  onFirstFrame?(): void;
 }

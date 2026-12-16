@@ -1256,6 +1256,7 @@ export function playBattle(params){
     buildBattle(params);
     sfxStartBattle(params);
     BS.playing=true; BS.ended=false;
+    BS.awaitingFirstFrame=true;  // 最初のフレーム描画後に canvas を表示する
     BS.hooks.setControlsEnabled(true);
     setBattlePaused(false);
   });
@@ -1305,6 +1306,10 @@ export function initBattleScene(container, hooks) {
       BS.renderer.shadowMap.needsUpdate = (BS.shadowFrame++ % 2 === 0);
     }
     BS.renderer.render(BS.scene, BS.camera);
+    if (BS.awaitingFirstFrame && BS.playing) {
+      BS.awaitingFirstFrame = false;
+      BS.hooks.onFirstFrame();
+    }
   });
 }
 
