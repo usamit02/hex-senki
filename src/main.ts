@@ -17,7 +17,7 @@ import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game
 import { showSettingsScreen } from './ui/settings';
 import { showMapList } from './ui/maplist';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
-import { bgmPlay, bgmResume, bgmSetPhase, bgmState, bgmStop, bgmSuspend } from './audio/bgm';
+import { bgmResume, bgmSetPhase, bgmSuspend } from './audio/bgm';
 
 // ---------- BGM の場面切り替え ----------
 // 画面(設定・ロード)を開いている間は setting.mp3、閉じたら現在のターンの曲へ戻す。
@@ -149,26 +149,11 @@ function refresh(): void {
   hud.drawMinimap(g, renderer.getViewport(), renderer.worldSize());
 }
 
-// ロード画面の BGM 停止ボタン(起動直後は下ペインに届かないため)
-const loadingBgmBtn = document.getElementById('loading-bgm-toggle') as HTMLButtonElement | null;
-function refreshLoadingBgmBtn(): void {
-  if (loadingBgmBtn) loadingBgmBtn.textContent = bgmState().enabled ? 'BGMを止める' : 'BGMを再生';
-}
-if (loadingBgmBtn) {
-  loadingBgmBtn.onclick = () => {
-    if (bgmState().enabled) bgmStop(); else bgmPlay();
-    refreshLoadingBgmBtn();
-    loadingBgmBtn.blur();
-  };
-  refreshLoadingBgmBtn();
-}
-
 let loadingTimer: number | undefined;
 /** 読み込み中表示を出す(マップが描かれるまでの真っ暗な間を埋める) */
 function showLoading(): void {
   const el = document.getElementById('loading');
   if (el) el.hidden = false;
-  refreshLoadingBgmBtn();
   window.clearTimeout(loadingTimer);
   // 盤面の描画完了通知が来ない場合の保険
   loadingTimer = window.setTimeout(hideLoading, 20000);

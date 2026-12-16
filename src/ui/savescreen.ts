@@ -1,5 +1,6 @@
 import type { SaveEntry } from '../game/save';
 import { getTheme } from '../game/themes';
+import { bgmPlay, bgmState, bgmStop } from '../audio/bgm';
 
 /** セーブ選択画面(起動時・ロード時)。一覧から選んで読み込む */
 
@@ -26,6 +27,19 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
   const closeBtn = document.getElementById('save-close') as HTMLButtonElement | null;
   if (!screen || !list || !newBtn) return;
   setSaveScreenError(null);
+  // BGM停止ボタン(起動直後は下ペインに届かないため。表示のたびに状態を合わせる)
+  const bgmBtn = document.getElementById('save-bgm-toggle') as HTMLButtonElement | null;
+  if (bgmBtn) {
+    const refresh = (): void => {
+      bgmBtn.textContent = bgmState().enabled ? 'BGMを止める' : 'BGMを再生';
+    };
+    bgmBtn.onclick = () => {
+      if (bgmState().enabled) bgmStop(); else bgmPlay();
+      refresh();
+      bgmBtn.blur();
+    };
+    refresh();
+  }
   screen.hidden = false;
 
   const render = (items: SaveEntry[]): void => {
