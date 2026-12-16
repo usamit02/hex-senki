@@ -8,6 +8,7 @@ import { TERRAINS } from '../../terrain';
 import type { Cube, Game, Side, Tile, Unit, WeaponDef } from '../../types';
 import type { AiAction, Personality } from '../types';
 import type { Ctx } from './planner';
+import { facilityCaptureValue } from './strategy';
 
 /**
  * 戦術層(連携交戦)。師団(戦略層)は無視し、戦闘ユニットだけを師団横断で参加させる。
@@ -72,8 +73,9 @@ const TIME_BUDGET_MS = 8000;
 const idxOf = (g: Game, u: Unit): number => g.units.indexOf(u);
 /** 1HPあたりの価値(ゴールド換算)。戦果と損失を同じ通貨で比べるために使う */
 const perHp = (g: Game, kind: string): number => g.defs[kind].cost / g.defs[kind].hp;
-/** 撃破ボーナス(既存の攻撃評価と同じ 0.6 × コスト) */
-const killBonus = (g: Game, kind: string): number => g.defs[kind].cost * 0.6;
+/** ユニット残存価値(コスト×残HP/最大HP)。撃破ボーナスは置かない:
+ * 撃破した敵が報復できない効果は報復シミュレーションで自動的に入る */
+const residualOf = (g: Game, u: Unit): number => u.hp > 0 ? g.defs[u.kind].cost * u.hp / g.defs[u.kind].hp : 0;
 
 // ---------- 評価用の一時適用と巻き戻し(オブジェクト同一性を保つ) ----------
 
@@ -85,6 +87,7 @@ interface SavedState {
   units: SavedUnit[];
   townOwners: Array<Side | null>;
   airportOwners: Array<Side | null>;
+  portOwners: Array<Side | null>;
   cityOwners: Array<[string, Side | null]>;
   gold: Record<Side, number>;
   over: boolean;
@@ -98,6 +101,7 @@ function saveState(g: Game): SavedState {
     })),
     townOwners: g.towns.map((t) => t.owner),
     airportOwners: g.airports.map((a) => a.owner),
+    portOwners: g.ports.map((a) => a.owner),
     cityOwners: [...g.tiles.values()].filter((t) => t.city).map((t) => [key(t), t.city!.owner] as [string, Side | null]),
     gold: { ...g.gold },
     over: g.over,
@@ -113,6 +117,7 @@ function loadState(g: Game, s: SavedState): void {
   });
   g.towns.forEach((t, i) => { t.owner = s.townOwners[i]; });
   g.airports.forEach((a, i) => { a.owner = s.airportOwners[i]; });
+  g.ports.forEach((a, i) => { a.owner = s.portOwners[i]; });
   for (const [k, owner] of s.cityOwners) {
     const t = g.tiles.get(k);
     if (t?.city) t.city.owner = owner;
@@ -165,7 +170,6 @@ function predictCounterLoss(g: Game, attacker: Unit, dest: Tile | null, target: 
   if (cw) {
     const counter = calcDamage(g, target, attacker, cw, true);
     loss = Math.min(counter, attacker.hp) * perHp(g, attacker.kind);
-    if (counter >= attacker.hp) loss += killBonus(g, attacker.kind);
   }
   target.hp = savedHp;
   attacker.x = savedPos.x; attacker.y = savedPos.y; attacker.z = savedPos.z;
@@ -226,12 +230,12 @@ function predictGain(ctx: Ctx, target: Unit, dmg: number): number {
   const g = ctx.g;
   let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
   if (dmg >= target.hp) {
-    gain += killBonus(g, target.kind) + occupationPremium(ctx, target);
-    for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind) + killBonus(g, c.kind);
+    gain += occupationPremium(ctx, target);
+    for (const c of cargoList(g, target)) gain += c.hp * perHp(g, c.kind);
   } else {
     for (const c of cargoList(g, target)) {
       const collateral = Math.min(c.hp, Math.round((dmg / g.defs[target.kind].hp) * g.defs[c.kind].hp));
-      gain += collateral * perHp(g, c.kind) + (collateral >= c.hp ? killBonus(g, c.kind) : 0);
+      gain += collateral * perHp(g, c.kind);
     }
   }
   return gain;
@@ -317,7 +321,7 @@ function enemyBestAttack(g: Game, e: Unit, victim: Unit): { dmg: number; value: 
   }
   if (bestDmg <= 0) return { dmg: 0, value: 0 };
   const capped = Math.min(bestDmg, victim.hp);
-  return { dmg: bestDmg, value: capped * perHp(g, victim.kind) + (bestDmg >= victim.hp ? killBonus(g, victim.kind) : 0) };
+  return { dmg: bestDmg, value: capped * perHp(g, victim.kind) };
 }
 
 /**
@@ -344,47 +348,6 @@ function retaliationBlocked(ctx: Ctx, deps: TacticsDeps, e: Unit, victim: Unit):
   const maxRange = Math.max(0, ...ctx.g.defs[e.kind].weapons.map((w) => w.range));
   if (maxRange > 2) return false; // 間接射撃の報復は ZOC で防げない
   return coverableByFriends(ctx, deps, victim);
-}
-
-/**
- * 生き残った敵が次ターンに交戦参加ユニットへ与える損失の合計。
- * 戦術エリアの外から到達できる敵も含める。各敵は最良の標的を1回だけ攻撃し、
- * 同じユニットへの過剰な撃破は数えない(仮想HPで管理する)。
- */
-function retaliationLoss(ctx: Ctx, deps: TacticsDeps, participants: Unit[]): { total: number; killPart: number } {
-  const { g, foe } = ctx;
-  if (participants.length === 0) return { total: 0, killPart: 0 };
-  const virtualHp = new Map<Unit, number>(participants.map((u) => [u, u.hp]));
-  const plays: Array<{ value: number; victim: Unit; dmg: number }> = [];
-  for (const e of liveUnits(g, foe)) {
-    if (e.carriedBy || g.defs[e.kind].weapons.length === 0) continue;
-    const maxRange = Math.max(...g.defs[e.kind].weapons.map((w) => w.range));
-    let best: { value: number; victim: Unit; dmg: number } | null = null;
-    for (const v of participants) {
-      if ((virtualHp.get(v) ?? 0) <= 0) continue;
-      if (distance(e, v) > g.defs[e.kind].move + maxRange + 1) continue;
-      if (retaliationBlocked(ctx, deps, e, v)) continue; // 味方 ZOC でカバーされる見込み
-      const r = enemyBestAttack(g, e, v);
-      if (r.dmg <= 0) continue;
-      const value = Math.min(r.dmg, virtualHp.get(v)!) * perHp(g, v.kind)
-        + (r.dmg >= (virtualHp.get(v) ?? 0) ? killBonus(g, v.kind) : 0);
-      if (!best || value > best.value) best = { value, victim: v, dmg: r.dmg };
-    }
-    if (best) plays.push(best);
-  }
-  plays.sort((a, b) => b.value - a.value);
-  let loss = 0;
-  let killPart = 0;
-  for (const p of plays) {
-    const hp = virtualHp.get(p.victim) ?? 0;
-    if (hp <= 0) continue;
-    const v = Math.min(p.dmg, hp) * perHp(g, p.victim.kind) + (p.dmg >= hp ? killBonus(g, p.victim.kind) : 0);
-    loss += v;
-    // 撃破されるユニットの喪失分は、優位による損失割り引きの対象から外すために分離する
-    if (p.dmg >= hp) killPart += v;
-    virtualHp.set(p.victim, Math.max(0, hp - p.dmg));
-  }
-  return { total: loss, killPart };
 }
 
 /** 陣営の総合力: 保有ユニットのコスト合計 + 占領 town の収入×10(経済力の重み) */
@@ -441,17 +404,17 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
     attack(g, u, target);
     gain += Math.max(0, targetBefore - Math.max(0, target.hp)) * perHp(g, target.kind);
     if (targetBefore > 0 && target.hp <= 0) {
-      gain += killBonus(g, target.kind) + denial;
+      gain += denial;
       buf.summary.push(`敵の${g.defs[target.kind].name}を撃破`);
     }
     for (const [c, hp] of cargoBefore) {
       gain += Math.max(0, hp - Math.max(0, c.hp)) * perHp(g, c.kind);
-      if (hp > 0 && c.hp <= 0) gain += killBonus(g, c.kind);
+      
     }
   }
   for (const [x, hp] of friendliesBefore) {
     if (x.hp < hp) {
-      const v = (hp - Math.max(0, x.hp)) * perHp(g, x.kind) + (x.hp <= 0 ? killBonus(g, x.kind) : 0);
+      const v = (hp - Math.max(0, x.hp)) * perHp(g, x.kind);
       loss += v;
       if (x.hp <= 0) {
         killLoss += v;
@@ -463,7 +426,158 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
 }
 
 /**
- * 基準ユニット周辺の交戦を評価する。見合えば適用したまま結果を返し、
+ * 盤面価値(陣営別): ユニット残存価値の合計 + 占領town収入×10ターン
+ * + 空港・港の優先価値×10ターン。搭載ユニットも残存価値に含める
+ * (損害は輸送+搭乗ユニットで計算する)
+ */
+function sideValue(ctx: Ctx, side: Side): number {
+  const { g } = ctx;
+  let v = 0;
+  for (const u of g.units) if (u.side === side && u.hp > 0) v += residualOf(g, u);
+  for (const t of g.towns) if (t.owner === side) v += townIncome(t.population) * 10;
+  for (const a of g.airports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'airport') * 10;
+  for (const a of g.ports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'port') * 10;
+  return v;
+}
+
+interface EnemyOption {
+  unit: Unit;
+  dest: Tile | null;
+  cost: number;
+  target: Unit | null;
+  capture: { kind: 'town' | 'airport' | 'port'; at: Cube } | null;
+  net: number;
+}
+
+/**
+ * 敵フェーズ(攻撃+占領)の逐次シミュレーション。
+ * 自軍攻撃と同じく実エンジンに1手ずつ適用する: ZOC・撃破で空いたヘックス・
+ * 占有の競合・反撃(報復への反撃を含む)が正確に入る。
+ * 敵は毎手、価値交換(与える残存価値損失 - 反撃で受ける損失)が最大の手を選ぶ。
+ * 攻撃対象は射程内の味方全員。占領は到達できる town・空港・港への移動で、
+ * 価値は収入×10ターンの振れ幅(自軍所有なら奪取で二重に効く)。
+ * 呼び出し側で saveState/loadState により巻き戻すこと
+ */
+function simulateEnemyPhase(ctx: Ctx, _deps: TacticsDeps, deadline: number): void {
+  const { g, side, foe } = ctx;
+  const acted = new Set<Unit>();
+  for (let step = 0; step < 64; step++) {
+    if (g.over || Date.now() > deadline) break;
+    let best: EnemyOption | null = null;
+    const friendlies = liveUnits(g, side).filter((u) => !u.carriedBy);
+    for (const e of liveUnits(g, foe)) {
+      if (e.carriedBy || acted.has(e) || e.hp <= 0) continue;
+      const edef = g.defs[e.kind];
+      // 攻撃選択肢(現在位置 + 移動後)
+      if (edef.weapons.length > 0) {
+        const maxRange = Math.max(...edef.weapons.map((w) => w.range));
+        const targets = friendlies.filter((v) => distance(e, v) <= edef.move + maxRange + 1);
+        if (targets.length > 0) {
+          const consider = (dest: Tile | null, cost: number, target: Unit, w: WeaponDef | null): void => {
+            if (!w || target.hp <= 0) return;
+            const dmg = calcDamage(g, e, target, w);
+            let gain = Math.min(dmg, target.hp) * perHp(g, target.kind);
+            for (const c of cargoList(g, target)) {
+              const collateral = Math.min(c.hp, Math.round((dmg / g.defs[target.kind].hp) * g.defs[c.kind].hp));
+              gain += collateral * perHp(g, c.kind);
+            }
+            const net = gain - predictCounterLoss(g, e, dest, target, dmg);
+            if (!best || net > best.net) best = { unit: e, dest, cost, target, capture: null, net };
+          };
+          for (const t of targets) {
+            if (canAttackTarget(g, e, t)) consider(null, 0, t, pickWeapon(g, e, t));
+          }
+          const reach = reachable(g, e);
+          const near = new Set<string>();
+          for (const t of targets) {
+            for (const n of neighbors(t)) near.add(key(n));
+          }
+          for (const [k, cost] of reach) {
+            if (!near.has(k)) continue;
+            const dest = g.tiles.get(k);
+            if (!dest || equals(dest, e)) continue;
+            for (const t of targets) {
+              if (distance(dest, t) !== 1) continue;
+              consider(dest, cost, t, pickWeaponAfterMove(g, e, t, 1));
+            }
+          }
+        }
+      }
+      // 占領選択肢(到達できる施設へ移動して占領)
+      if (edef.canCapture) {
+        const reach = reachable(g, e);
+        const facilities: Array<{ kind: 'town' | 'airport' | 'port'; at: Cube; owner: Side | null; value: number }> = [
+          ...g.towns.filter((t) => t.owner !== foe).map((t) => ({
+            kind: 'town' as const, at: t.at, owner: t.owner,
+            value: townIncome(t.population) * 10 * (t.owner === side ? 2 : 1),
+          })),
+          ...g.airports.filter((a) => a.owner !== foe).map((a) => ({
+            kind: 'airport' as const, at: a.at, owner: a.owner,
+            value: facilityCaptureValue(g, foe, a.at, 'airport') * 10 * (a.owner === side ? 2 : 1),
+          })),
+          ...g.ports.filter((a) => a.owner !== foe).map((a) => ({
+            kind: 'port' as const, at: a.at, owner: a.owner,
+            value: facilityCaptureValue(g, foe, a.at, 'port') * 10 * (a.owner === side ? 2 : 1),
+          })),
+        ];
+        for (const f of facilities) {
+          if (distance(e, f.at) > edef.move + 1) continue;
+          const dest = tileAt(g, f.at);
+          if (!dest) continue;
+          const cost = reach.get(key(dest));
+          if (cost === undefined) continue;
+          if (!best || f.value > best.net) {
+            best = { unit: e, dest, cost, target: null, capture: { kind: f.kind, at: f.at }, net: f.value };
+          }
+        }
+      }
+    }
+    if (!best || best.net <= 0) break;
+    const b: EnemyOption = best;
+    if (b.dest && !equals(b.dest, b.unit)) moveUnit(g, b.unit, b.dest, b.cost);
+    if (b.target && b.target.hp > 0 && canAttackTarget(g, b.unit, b.target)) {
+      attack(g, b.unit, b.target); // 反撃はエンジンが処理する
+    } else if (b.capture) {
+      if (b.capture.kind === 'town') {
+        const t = townAt(g, b.capture.at);
+        if (t) t.owner = foe;
+      } else if (b.capture.kind === 'airport') {
+        const a = airportAt(g, b.capture.at);
+        if (a) a.owner = foe;
+      } else {
+        const a = g.ports.find((p) => equals(p.at, b.capture!.at));
+        if (a) a.owner = foe;
+      }
+      b.unit.moved = true;
+      b.unit.acted = true;
+    }
+    acted.add(b.unit);
+  }
+}
+
+/**
+ * プラン(自軍の行動列が適用済みの盤面)について、敵フェーズまで含めた
+ * 純利益を測る。戦果 = 敵価値の減少、損失 = 自軍価値の減少。
+ * 損失は経済優位係数で割り引く(同じ損失でも補充能力で実ダメージが違うため)。
+ * 呼び出し側で巻き戻すこと
+ */
+function planNetAfterEnemyPhase(
+  ctx: Ctx, deps: TacticsDeps, deadline: number,
+  ownBefore: number, foeBefore: number, townObjectiveValue: number,
+): number {
+  const { side, foe } = ctx;
+  simulateEnemyPhase(ctx, deps, deadline);
+  const gain = (foeBefore - sideValue(ctx, foe)) + townObjectiveValue;
+  const loss = ownBefore - sideValue(ctx, side);
+  return gain * ctx.commander.aggression
+    - (ctx.commander.defense / ctx.commander.risk) * (loss / advantageFactor(ctx));
+}
+
+/**
+ * 基準ユニット周辺の交戦を評価する。
+ * 攻撃列は総当たり(分枝限定)で探索し、各候補は敵フェーズ(攻撃+占領)の
+ * 逐次シミュレーションまで含めて正確に評価する。「留まる場合」「後退プラン」
+ * とも比較し、交戦しないことによる損失より交戦が得な場合だけ実行する。
  * 見合わなければ盤面を巻き戻して null を返す。
  */
 function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number): EngagementResult | null {
@@ -475,57 +589,166 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
     .map((u) => ({ u, opts: attackOptions(ctx, deps, u, targets) }))
     .filter((x) => x.opts.length > 0)
     .sort((a, b) => distance(a.u, refAt) - distance(b.u, refAt))
-    .slice(0, MAX_ATTACKERS);
+    .slice(0, MAX_ATTACKERS)
+    .map((x) => x.u);
   if (pool.length === 0 || targets.length === 0) { loadState(g, saved); return null; }
+  const deadline = t0 + TIME_BUDGET_MS;
+  const ownBefore = sideValue(ctx, ctx.side);
+  const foeBefore = sideValue(ctx, ctx.foe);
+  // 交戦エリア内の師団占領目標 town の価値(planner の割り当てが前提。
+  // 占領できるかは tactics で数ターン予測しない)
+  let townObjectiveValue = 0;
+  for (const o of ctx.occTargets.values()) {
+    if (!o.town || distance(o.at, refAt) > AREA_R + 2) continue;
+    townObjectiveValue = Math.max(townObjectiveValue,
+      townIncome(o.town.population) * 10 * (o.town.owner === ctx.foe ? 2 : 1));
+  }
 
-  const buf: Buf = { actions: [], summary: [] };
-  const used = new Set<Unit>();
-  const participants: Unit[] = [];
-  let gain = 0;
-  let loss = 0;
-  let killLoss = 0;
-  for (let step = 0; step < MAX_ATTACKERS; step++) {
-    if (g.over) break;
-    const aliveTargets = targets.filter((t) => t.hp > 0);
-    if (aliveTargets.length === 0) break;
-    let best: AttackOption | null = null;
-    let bestNet = 0;
-    for (const { u } of pool) {
-      if (used.has(u) || u.hp <= 0 || u.acted) continue;
-      for (const opt of attackOptions(ctx, deps, u, aliveTargets)) {
-        const net = opt.gain - opt.counterLoss;
-        if (net > bestNet) { bestNet = net; best = opt; }
+  // 基準プラン1: 留まる場合(敵フェーズのみ)
+  const stayNet = planNetAfterEnemyPhase(ctx, deps, deadline, ownBefore, foeBefore, 0);
+  loadState(g, saved);
+
+  // 基準プラン2: 後退プラン(参加可能ユニットを脅威最小の到達ヘックスへ下げる)
+  let retreatNet = -Infinity;
+  let retreatBuf: Buf | null = null;
+  {
+    const buf: Buf = { actions: [], summary: [] };
+    for (const u of pool) {
+      if (u.hp <= 0 || u.acted) continue;
+      const myTile = tileAt(g, u);
+      if (!myTile) continue;
+      const curThreat = deps.threatAt(g, ctx.side, myTile, u.kind);
+      if (curThreat <= 0) continue;
+      let best: Tile | null = null;
+      let bestThreat = curThreat;
+      const reach = reachable(g, u);
+      for (const [k] of reach) {
+        const t = g.tiles.get(k);
+        if (!t || equals(t, u)) continue;
+        if (deps.blocksCapture(g, ctx.side, t)) continue;
+        const th = deps.threatAt(g, ctx.side, t, u.kind);
+        if (th < bestThreat) { bestThreat = th; best = t; }
+      }
+      if (best) {
+        buf.actions.push({ type: 'move', unit: idxOf(g, u), hex: key(best) });
+        moveUnit(g, u, best, reach.get(key(best)) ?? 0);
+        buf.actions.push({ type: 'confirm', unit: idxOf(g, u) });
+        confirmUnit(g, u);
       }
     }
-    if (!best) break;
-    const r = applyOption(ctx, best, buf);
-    gain += r.gain;
-    loss += r.loss;
-    killLoss += r.killLoss;
-    used.add(best.attacker);
-    participants.push(best.attacker);
-    if (Date.now() - t0 > TIME_BUDGET_MS) break;
+    if (buf.actions.length > 0) {
+      retreatNet = planNetAfterEnemyPhase(ctx, deps, deadline, ownBefore, foeBefore, 0);
+      retreatBuf = buf;
+    }
+    loadState(g, saved);
   }
-  if (participants.length === 0 || gain <= 0) { loadState(g, saved); return null; }
-  const ret = retaliationLoss(ctx, deps, participants);
-  loss += ret.total;
-  killLoss += ret.killPart;
-  // 踏み込みの判断は、戦力・経済力で優位な側ほどリスクを軽視する(性格の risk でも補正)。
-  // 劣位な側が同じ計算で踏み込むと差が広がるだけなので、補正は優位な場合だけに掛ける。
-  // ただし割り引きは「損害」までに限る。撃破されるユニットの喪失は、どれだけ優位でも
-  // 割り引かない(戦力で勝っていても、沈む戦闘機の価格は下がらないため)
-  const dmgLoss = loss - killLoss;
-  const adv = advantageFactor(ctx);
-  // 撃破損失は従来割り引かなかったが、優位な側が交戦を避け続けると
-  // 先攻優位を相手に渡して一方的に殲滅されるため、優位に応じて部分的に割り引く
-  const net = gain * commander.aggression
-    - (commander.defense / commander.risk) * (dmgLoss / adv + killLoss / Math.min(1.5, (1 + adv) / 2));
-  if (net <= 0) { loadState(g, saved); return null; }
+  const baselineNet = Math.max(stayNet, retreatNet);
 
+  // 交戦プラン: 攻撃列の総当たり探索(分枝限定)
+  // 各ノードで「ここで攻撃を終えた場合」の純利益(敵フェーズ込み)を評価し、
+  // 上限(残り標的の残存価値+town価値)で枝を切る
+  let bestNet = baselineNet;
+  const bestHolder: { buf: Buf | null } = { buf: null };
+  let bestParticipants: Unit[] = [];
+  let bestGain = 0;
+  let bestLoss = 0;
+  const adv = advantageFactor(ctx);
+  const search = (used: Set<Unit>, buf: Buf, participants: Unit[], gainSoFar: number, lossSoFar: number): void => {
+    if (g.over || Date.now() > deadline) return;
+    // 現在の列を候補として評価(敵フェーズ込み)。評価後は攻撃列の状態に戻す
+    if (participants.length > 0) {
+      const beforeEval = saveState(g);
+      const net = planNetAfterEnemyPhase(ctx, deps, deadline, ownBefore, foeBefore, townObjectiveValue);
+      loadState(g, beforeEval);
+      if (net > bestNet) {
+        bestNet = net;
+        bestHolder.buf = { actions: [...buf.actions], summary: [...buf.summary] };
+        bestParticipants = [...participants];
+        bestGain = gainSoFar + townObjectiveValue;
+        bestLoss = lossSoFar;
+      }
+    }
+    // 分枝限定: 残り標的を全て撃破しても最良値を超えられない枝は切る
+    const remainingTargetValue = targets
+      .filter((t) => t.hp > 0)
+      .reduce((sum, t) => sum + residualOf(g, t), 0);
+    const upperBound = (gainSoFar + remainingTargetValue + townObjectiveValue) * commander.aggression
+      - (commander.defense / commander.risk) * (lossSoFar / adv);
+    if (upperBound <= bestNet) return;
+    // 次の攻撃手の候補(即時損得の降順で良い列を先に見つける)
+    const options: AttackOption[] = [];
+    for (const u of pool) {
+      if (used.has(u) || u.hp <= 0 || u.acted) continue;
+      const aliveTargets = targets.filter((t) => t.hp > 0);
+      options.push(...attackOptions(ctx, deps, u, aliveTargets));
+    }
+    options.sort((a, b) => (b.gain - b.counterLoss) - (a.gain - a.counterLoss));
+    for (const opt of options) {
+      if (Date.now() > deadline) return;
+      const before = saveState(g);
+      const childBuf: Buf = { actions: [...buf.actions], summary: [...buf.summary] };
+      const r = applyOption(ctx, opt, childBuf);
+      used.add(opt.attacker);
+      participants.push(opt.attacker);
+      search(used, childBuf, participants, gainSoFar + r.gain, lossSoFar + r.loss);
+      participants.pop();
+      used.delete(opt.attacker);
+      loadState(g, before);
+    }
+  };
+  search(new Set(), { actions: [], summary: [] }, [], 0, 0);
+  loadState(g, saved);
+
+  const bestBuf = bestHolder.buf;
+  if (!bestBuf) {
+    // 交戦より後退が得で、留まるより後退が得な場合は後退を実行する
+    if (retreatBuf && retreatNet > stayNet) {
+      // 後退行動を実盤面へ再適用する
+      for (const a of retreatBuf.actions) {
+        if (a.type === 'move') {
+          const u = g.units[a.unit];
+          const t = g.tiles.get(a.hex);
+          if (u && t && u.hp > 0 && !u.acted) {
+            const reach = reachable(g, u);
+            const cost = reach.get(a.hex);
+            if (cost !== undefined) moveUnit(g, u, t, cost);
+          }
+        } else if (a.type === 'confirm') {
+          const u = g.units[a.unit];
+          if (u && u.hp > 0 && !u.acted) confirmUnit(g, u);
+        }
+      }
+      ctx.actions.push(...retreatBuf.actions);
+      return { refAt, participants: [], bystanders: [], gain: 0, loss: 0, attackers: 0 };
+    }
+    return null;
+  }
+  // 最良の攻撃列を実盤面へ再適用する
+  const buf: Buf = { actions: [], summary: [] };
+  for (const a of bestBuf.actions) {
+    if (a.type === 'move') {
+      const u = g.units[a.unit];
+      const t = g.tiles.get(a.hex);
+      if (u && t && u.hp > 0 && !u.acted) {
+        const reach = reachable(g, u);
+        const cost = reach.get(a.hex);
+        if (cost !== undefined) moveUnit(g, u, t, cost);
+      }
+    } else if (a.type === 'attack') {
+      const u = g.units[a.unit];
+      const d = g.units[a.target];
+      if (u && d && u.hp > 0 && d.hp > 0 && !u.acted && canAttackTarget(g, u, d)) attack(g, u, d);
+    }
+    buf.actions.push(a);
+  }
+  buf.summary.push(...bestBuf.summary);
   ctx.actions.push(...buf.actions);
   ctx.summary.push(...buf.summary);
-  const bystanders = friendlyPool(ctx, deps).filter((u) => !used.has(u));
-  return { refAt, participants, bystanders, gain, loss, attackers: participants.length };
+  const bystanders = friendlyPool(ctx, deps).filter((u) => !bestParticipants.includes(u));
+  return {
+    refAt, participants: bestParticipants, bystanders,
+    gain: bestGain, loss: bestLoss, attackers: bestParticipants.length,
+  };
 }
 
 /** 突破口候補(基準ユニット)を優先度つきで列挙する */
@@ -612,7 +835,7 @@ function fullRetaliation(ctx: Ctx, deps: TacticsDeps, u: Unit, dest: Tile | null
   let loss = 0;
   for (const dmg of dmgs) {
     if (hp <= 0) break;
-    loss += Math.min(dmg, hp) * perHp(g, u.kind) + (dmg >= hp ? killBonus(g, u.kind) : 0);
+    loss += Math.min(dmg, hp) * perHp(g, u.kind);
     hp = Math.max(0, hp - dmg);
   }
   u.x = savedPos.x; u.y = savedPos.y; u.z = savedPos.z;
