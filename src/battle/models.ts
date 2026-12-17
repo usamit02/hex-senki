@@ -520,10 +520,10 @@ export function buildUnit(side, spec, row, col, zPos, rng){
     smokeAcc:0, recoil:0,
     baseY, initYaw:0, initElev:0, aimYaw:0, aimElev:0, convDelay:0, convDur:1,
     // 03式キャニスターの仰角（水平=0）。間接ミサイルのときは輸送姿勢
-    // 12°から登場し、発射角70°まで立てる。それ以外の武装では従来どおり
-    // 起立状態（90°）のまま
+    // 12°から登場し、発射角70°まで立てる。ミサイルを撃たない場合
+    // （機銃での攻撃・反撃、攻撃を受けるだけ）は水平状態にする
     launcherElev: model==='sam'
-      ? (spec.weapon==='missileIndirect' ? SAM_CANISTER_START_ELEV : Math.PI/2)
+      ? (spec.weapon==='missileIndirect' ? SAM_CANISTER_START_ELEV : 0)
       : null,
     samRaise:null,
     // 戦闘機の離散（simTime基準の決定的オフセット＋曲芸飛行）。
