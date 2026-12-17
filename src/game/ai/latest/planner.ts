@@ -5,7 +5,7 @@ import {
   pickWeapon, pickWeaponAfterMove, produce, reachable,
 } from '../../rules';
 import {
-  airportAt, capitalOf, liveUnits, producibleHexKeys, tileAt, townAt, townIncome, unitAt,
+  airportAt, capitalOf, income, liveUnits, producibleHexKeys, tileAt, townAt, townIncome, unitAt,
 } from '../../state';
 import { TERRAINS } from '../../terrain';
 import type { Airport, Cube, Game, Side, Tile, Town, Unit } from '../../types';
@@ -124,8 +124,10 @@ export interface Objective {
   capital: boolean;
   /** 経済価値(town は収入、空港・港は優先度で決まる収入換算、首都は+100) */
   value: number;
-  /** 防衛目標の割り当て上限(重要度から決める。defend のみ) */
+  /** 防衛目標の割り当て上限(配備数。defend のみ) */
   guard: number;
+  /** 防衛目標の配備希望種(アンチパターン。defend のみ) */
+  guardKinds?: string[];
   /** 対空専任の防衛目標(首都の平時配備)。対空ミサイルしか割り当てない */
   airOnly?: boolean;
   /** 敵がこの拠点へ到達する実移動コスト(地形込み)。防衛の緊急度の判定に使う */
@@ -317,87 +319,257 @@ function pushFactor(g: Game, side: Side, commander: Personality): number {
   return Math.min(3, 1 + (own / foeP - 1) * commander.aggression);
 }
 
+/** 移動プロファイルで到達コストと経路を計算する(予算超過は展開しない) */
+function reachFrom(g: Game, mover: Unit, budget: number): { dist: Map<string, number>; prev: Map<string, string> } {
+  const dist = new Map<string, number>();
+  const prev = new Map<string, string>();
+  const pq: Array<[number, Tile]> = [];
+  const start = tileAt(g, mover);
+  if (!start) return { dist, prev };
+  dist.set(key(start), 0);
+  pq.push([0, start]);
+  while (pq.length) {
+    let bi = 0;
+    for (let i = 1; i < pq.length; i++) if (pq[i][0] < pq[bi][0]) bi = i;
+    const [c, t] = pq.splice(bi, 1)[0];
+    if (c > (dist.get(key(t)) ?? Infinity)) continue;
+    for (const n of neighbors(t)) {
+      const nt = tileAt(g, n);
+      if (!nt) continue;
+      const step = moveCostOf(g, mover, nt);
+      if (!Number.isFinite(step)) continue;
+      const nc = c + step;
+      if (nc > budget || nc >= (dist.get(key(nt)) ?? Infinity)) continue;
+      dist.set(key(nt), nc);
+      prev.set(key(nt), key(t));
+      pq.push([nc, nt]);
+    }
+  }
+  return { dist, prev };
+}
+
 function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALITIES.balanced): Objective[] {
   const foe = foeOf(side);
   const out: Objective[] = [];
   const push = pushFactor(g, side, commander);
-  // 防御目標: 本当に脅威が迫っている自軍の town・空港。脅威が無い拠点は防御目標にしない
-  // 脅威の判定: 占領できる敵(歩兵)が近づいているか、敵が3体以上集まっている場合のみ。
-  // 単独で飛び回る航空ユニット等では防御目標を立てない(防衛に兵力が張り付くのを防ぐ)
-  // 自首都は防衛目標にしない: 敵歩兵が自首都に届いた時点で勝敗は決している前提で、
-  // 自首都防衛に戦力は割かない(2026-12-08 仕様)。通常の town 防衛の判定に首都を
-  // 通すと、敵の先行が近づいた途端に生産直後の戦闘ユニットが首都へ張り付くため、
-  // ここで明示的に除外する
-  const threatNear = (at: Cube, radius: number): boolean => {
-    let n = 0;
-    for (const e of liveUnits(g, foe)) {
-      if (e.carriedBy) continue;
-      if (distance(e, at) > radius) continue;
-      if (g.defs[e.kind].canCapture) return true;
-      n++;
-    }
-    return n >= 3;
-  };
-  // 防衛目標の価値判定: 絶対値ではなく、マップをエリア(12ヘックス四方)に分け、
-  // エリア内の town 人口合計がマップ全体の何割を占めるかで決める。
-  // 人口の集まるエリアの拠点だけを守り、価値の薄いエリアには兵力を張り付けない
-  const AREA = 12;
-  const areaPop = new Map<string, number>();
-  const areaMax = new Map<string, number>();
-  let totalPop = 0;
-  const areaKey = (at: Cube): string => {
-    const tile = tileAt(g, at);
-    return tile ? `${Math.floor(tile.col / AREA)},${Math.floor(tile.row / AREA)}` : '';
-  };
-  for (const t of g.towns) {
-    const k = areaKey(t.at);
-    areaPop.set(k, (areaPop.get(k) ?? 0) + t.population);
-    areaMax.set(k, Math.max(areaMax.get(k) ?? 0, t.population));
-    totalPop += t.population;
-  }
-  // 防衛の緊急度は「敵の到達可能性」で測る: 敵ユニット全体からの実移動コスト(地形込み)が
-  // 小さい拠点ほど危ない。前方に別の自軍拠点がある場所は、敵がそこを突破しない限り
-  // 届かないため緊急度を割り引く(盾)。経済価値×緊急度=重要度で、守る価値と配備数を決める
   const reach = enemyReachMap(g, side);
-  const groundReach = enemyReachMap(g, side, 'ground'); // 地上部隊だけの到達コスト(首都防衛の判定用)
+  const groundReach = enemyReachMap(g, side, 'ground');
   const incomeOf = (t: Town): number => townIncome(t.population, g.incomeMedianPop);
-  const ownedTowns = g.towns.filter((t) => t.owner === side);
-  for (const t of ownedTowns) {
-    if (t.capital === side) continue; // 自首都は防衛目標にしない(上記)
-    const radius = 8;
-    const enemyCost = reach.get(key(t.at)) ?? Infinity;
-    // すぐ近くの脅威か、到達コストが小さい(数ターンで届く)場合だけ防衛目標にする
-    if (!threatNear(t.at, radius) && enemyCost > 26) continue;
-    // 防衛目標は「人口シェア8%以上のエリアにある、そのエリア最大の town の3割以上の人口の town」だけ。
-    // エリア内でも小さな town(白老町など)は守らず、エリアの中心都市に守りを集める
-    const k = areaKey(t.at);
-    const share = totalPop > 0 ? (areaPop.get(k) ?? 0) / totalPop : 0;
-    if (share < 0.08 || t.population < (areaMax.get(k) ?? 0) * 0.3) continue;
-    let urgency = Math.max(0.2, Math.min(1.6, 1.6 - enemyCost / 36));
-    // 盾: 敵から見て手前に別の自軍 town があり、敵はそこを経由しないと届かないなら割り引く
-    const shielded = ownedTowns.some((t2) => t2 !== t
-      && (reach.get(key(t2.at)) ?? Infinity) + distance(t2.at, t.at) < enemyCost - 2);
-    if (shielded) urgency *= 0.45;
-    const importance = (20 + incomeOf(t)) * urgency;
-    // 重要度で配備数に差をつける: 最重要拠点には厚く、価値の薄い・届かない拠点には置かない
-    let guard = Math.min(6, importance >= 130 ? 8 : importance >= 70 ? 6 : importance >= 35 ? 4 : importance >= 15 ? 2 : 0);
-    // 優勢時は自首都以外の防衛を薄くし、進軍に回す(守りに穴が開くのは許容する)
-    if (push > 1 && t.capital !== side) guard = Math.floor(guard / push);
-    if (guard === 0) continue;
-    out.push({
-      kind: 'defend', at: t.at, name: t.name, town: t, airport: null, capital: t.capital === side,
-      value: incomeOf(t) + (t.capital === side ? 100 : 0), guard, enemyCost,
-    });
+
+  // ---------- 防衛目標(2026-12-18 方針) ----------
+  // planner の目標は大まかな流れ。実際の戦闘は tactics が位置関係で判断する。
+  // 首都も通常 town と同様に扱う。緊急度・重要度・空港特例は無い。
+  const avgGroundCombatMove = (() => {
+    const moves = Object.entries(g.defs)
+      .filter(([kind, d]) => d.domain === 'ground' && isCombatKind(g, kind))
+      .map(([, d]) => d.move);
+    return moves.length > 0 ? moves.reduce((a, b) => a + b, 0) / moves.length : aiStats(g).medGroundMove;
+  })();
+  const townIncomes = g.towns.map(incomeOf);
+  const maxTownIncome = townIncomes.length > 0 ? Math.max(...townIncomes) : 100;
+  const minTownIncome = townIncomes.length > 0 ? Math.min(...townIncomes) : 10;
+  const anyJet = liveUnits(g, side).concat(liveUnits(g, foe))
+    .some((u) => g.defs[u.kind].airportOnly);
+  const anyShip = liveUnits(g, side).concat(liveUnits(g, foe))
+    .some((u) => g.defs[u.kind].domain === 'sea');
+  const airportValue = anyJet ? maxTownIncome : minTownIncome;
+  const portValue = anyShip ? maxTownIncome : minTownIncome;
+
+  interface DefCandidate {
+    at: Cube; name: string; town: Town | null; airport: Airport | null; port: Airport | null;
+    capital: boolean;
+    /** 範囲内の収入項目キー(和集合の合算用) */
+    rangeItems: Map<string, number>;
+    amount1: number;
+    threats: Unit[];
+    hasGroundThreat: boolean;
+    minThreatCost: number;
+    guardKinds: string[];
   }
-  for (const a of g.airports) {
-    if (a.owner !== side) continue;
-    if (threatNear(a.at, 8)) {
-      // 空港の防衛も、優勢時は首都進軍補正で薄くする
-      const aGuard = Math.floor(3 / push);
-      if (aGuard > 0) {
-        out.push({ kind: 'defend', at: a.at, name: a.name, town: null, airport: a, capital: false, value: 40, guard: aGuard, enemyCost: reach.get(key(a.at)) ?? Infinity });
+  const candidates: DefCandidate[] = [];
+  const ownedFacilities: Array<{ at: Cube; name: string; town: Town | null; airport: Airport | null; port: Airport | null; capital: boolean }> = [
+    ...g.towns.filter((t) => t.owner === side)
+      .map((t) => ({ at: t.at, name: t.name, town: t, airport: null, port: null, capital: t.capital === side })),
+    ...g.airports.filter((a) => a.owner === side)
+      .map((a) => ({ at: a.at, name: a.name, town: null, airport: a, port: null, capital: false })),
+    ...g.ports.filter((a) => a.owner === side)
+      .map((a) => ({ at: a.at, name: a.name, town: null, airport: null, port: a, capital: false })),
+  ];
+
+  // 脅威ユニット: ①占領可能(搭乗中含む) ②地上戦闘。次々回敵ターンまでに
+  // 到達可能か(敵の移動2回分)を実移動コストで測る
+  interface ThreatInfo { unit: Unit; capturer: boolean; reach: { dist: Map<string, number>; prev: Map<string, string> }; budget: number }
+  const threatInfos: ThreatInfo[] = [];
+  for (const e of liveUnits(g, foe)) {
+    const def = g.defs[e.kind];
+    if (def.canCapture) {
+      const mover = e.carriedBy ?? e;
+      // 搭乗中は輸送側の移動2回分+降車後の歩兵移動1回分を到達範囲とする
+      const budget = g.defs[mover.kind].move * 2 + (e.carriedBy ? def.move : 0);
+      threatInfos.push({ unit: e, capturer: true, reach: reachFrom(g, mover, budget), budget });
+    } else if (!e.carriedBy && def.domain === 'ground' && isCombatKind(g, e.kind)) {
+      const budget = def.move * 2;
+      threatInfos.push({ unit: e, capturer: false, reach: reachFrom(g, e, budget), budget });
+    }
+  }
+  const ownCombat = liveUnits(g, side).filter((u) => !u.carriedBy && isCombatKind(g, u.kind));
+  // 1vs1のHP交換(地形防御なし)で上回る攻撃を、経路ヘックスのいずれかへ
+  // 次の自ターンに仕掛けられるか。重複計上は近似として許容する
+  const damageNoTerrain = (atkKind: string, defKind: string): number => {
+    let best = 0;
+    for (const w of g.defs[atkKind].weapons) {
+      const vs = w.vs?.[g.defs[defKind].category] ?? 0;
+      if (vs > 0) best = Math.max(best, Math.round(w.power * vs) - g.defs[defKind].defense);
+    }
+    return best;
+  };
+  const canIntercept = (c: Unit, threat: Unit, pathKeys: string[]): boolean => {
+    if (damageNoTerrain(c.kind, threat.kind) <= damageNoTerrain(threat.kind, c.kind)) return false;
+    const cdef = g.defs[c.kind];
+    for (const pk of pathKeys) {
+      const t = g.tiles.get(pk);
+      if (!t) continue;
+      const d = distance(c, t);
+      for (const w of cdef.weapons) {
+        const vs = w.vs?.[g.defs[threat.kind].category] ?? 0;
+        if (vs <= 0) continue;
+        const minR = w.minRange ?? 1;
+        if (d >= minR && d <= w.range) return true;
+        if (minR <= 1 && d <= cdef.move + 1) return true;
       }
     }
+    return false;
+  };
+  const pathKeysOf = (info: ThreatInfo, at: Cube): string[] => {
+    const keys: string[] = [];
+    let k: string | undefined = key(at);
+    while (k) {
+      keys.push(k);
+      k = info.reach.prev.get(k);
+    }
+    return keys;
+  };
+
+  // 配備希望種: ①のみは対歩兵の戦闘ユニット最大2、②含む場合は敵該当+
+  // 到達可能な敵航空のアンチパターンで最大敵と同数。予算は10ターン収入
+  const counterKindInDomain = (enemyCategory: string, domain: string): string | null => {
+    let best: string | null = null;
+    let bestScore = 0;
+    for (const [kind, def] of Object.entries(g.defs)) {
+      if (def.domain !== domain || !isCombatKind(g, kind)) continue;
+      for (const w of def.weapons) {
+        const score = w.power * (w.vs?.[enemyCategory] ?? 0);
+        if (score > bestScore) { bestScore = score; best = kind; }
+      }
+    }
+    return best;
+  };
+  const deploymentKinds = (hasGround: boolean, threats: Unit[], center: Cube, budget10: number): string[] => {
+    const kinds: string[] = [];
+    let spent = 0;
+    const tryAdd = (kind: string | null): void => {
+      if (!kind) return;
+      const cost = g.defs[kind].cost;
+      if (spent + cost > budget10) return;
+      kinds.push(kind);
+      spent += cost;
+    };
+    if (!hasGround) {
+      const infCat = threats.find((t) => g.defs[t.kind].canCapture);
+      const kind = infCat ? counterKindInDomain(g.defs[infCat.kind].category, 'ground') : null;
+      tryAdd(kind);
+      tryAdd(kind);
+      return kinds;
+    }
+    const enemies = [...threats];
+    for (const e of liveUnits(g, foe)) {
+      if (e.carriedBy || g.defs[e.kind].domain !== 'air' || !isCombatKind(g, e.kind)) continue;
+      if (distance(e, center) <= g.defs[e.kind].move * 2) enemies.push(e);
+    }
+    for (const e of enemies) tryAdd(counterKindInDomain(g.defs[e.kind].category, 'ground'));
+    return kinds;
+  };
+
+  const nextIncome = income(g, side);
+  const ownCombatTotal = Math.max(1, ownCombat.length);
+  for (const f of ownedFacilities) {
+    const threats: Unit[] = [];
+    let hasGroundThreat = false;
+    let minThreatCost = Infinity;
+    for (const info of threatInfos) {
+      const cost = info.reach.dist.get(key(f.at));
+      if (cost === undefined) continue;
+      threats.push(info.unit);
+      if (!info.capturer) hasGroundThreat = true;
+      minThreatCost = Math.min(minThreatCost, cost);
+    }
+    if (threats.length === 0) continue;
+    // 迎撃可能な味方が脅威と同数以上いれば防衛目標にしない
+    const pathKeys = threatInfos
+      .filter((info) => threats.includes(info.unit))
+      .flatMap((info) => pathKeysOf(info, f.at));
+    const interceptors = ownCombat.filter((c) =>
+      threats.some((t) => canIntercept(c, t, pathKeys))).length;
+    if (interceptors >= threats.length) continue;
+    // 範囲: 中心から地上戦闘ユニットの平均移動力で到達できる範囲
+    const rangeItems = new Map<string, number>();
+    const probe = ownCombat.find((u) => g.defs[u.kind].domain === 'ground') ?? ownCombat[0];
+    const rangeDist = probe
+      ? reachFrom(g, { ...probe, x: f.at.x, y: f.at.y, z: f.at.z }, avgGroundCombatMove).dist
+      : new Map<string, number>();
+    for (const t of g.towns) {
+      if (rangeDist.has(key(t.at))) rangeItems.set(`town:${key(t.at)}`, incomeOf(t));
+    }
+    for (const a of g.airports) {
+      if (rangeDist.has(key(a.at))) rangeItems.set(`airport:${key(a.at)}`, airportValue);
+    }
+    for (const a of g.ports) {
+      if (rangeDist.has(key(a.at))) rangeItems.set(`port:${key(a.at)}`, portValue);
+    }
+    const amount1 = [...rangeItems.values()].reduce((s, v) => s + v, 0);
+    // 仮配備数で条件3を判定する(1ターン収入のamountで絞り込む)
+    const provisional = deploymentKinds(hasGroundThreat, threats, f.at, amount1 * 10);
+    if (amount1 <= nextIncome * (provisional.length / ownCombatTotal)) continue;
+    candidates.push({
+      ...f, rangeItems, amount1, threats, hasGroundThreat, minThreatCost,
+      guardKinds: provisional,
+    });
+  }
+
+  // 条件4: 脅威の原因ユニットが同じ候補を統合し、最も脅威の到達コストが
+  // 低い候補のみを防衛目標とする。amountは範囲の和集合で合算する
+  const parent = candidates.map((_, i) => i);
+  const findRoot = (x: number): number => {
+    while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+    return x;
+  };
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      if (candidates[i].threats.some((t) => candidates[j].threats.includes(t))) {
+        const a = findRoot(i); const b = findRoot(j);
+        if (a !== b) parent[a] = b;
+      }
+    }
+  }
+  const groups = new Map<number, DefCandidate[]>();
+  candidates.forEach((c, i) => {
+    const r = findRoot(i);
+    groups.set(r, [...(groups.get(r) ?? []), c]);
+  });
+  for (const group of groups.values()) {
+    const center = [...group].sort((a, b) => a.minThreatCost - b.minThreatCost)[0];
+    const unionItems = new Map<string, number>();
+    for (const c of group) for (const [k, v] of c.rangeItems) unionItems.set(k, v);
+    const amount1 = [...unionItems.values()].reduce((s, v) => s + v, 0);
+    const threats = [...new Set(group.flatMap((c) => c.threats))];
+    const hasGround = group.some((c) => c.hasGroundThreat);
+    const guardKinds = deploymentKinds(hasGround, threats, center.at, amount1 * 10);
+    out.push({
+      kind: 'defend', at: center.at, name: center.name, town: center.town,
+      airport: center.airport, port: center.port, capital: center.capital,
+      value: amount1, guard: guardKinds.length, guardKinds,
+      enemyCost: center.minThreatCost,
+    });
   }
   // 占領目標: 未占領・敵の town と空港
   // スコア補正: 経済価値に「敵の到達優位」を重ねる。敵の地上部隊の方が先に着ける town
@@ -541,23 +713,28 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
     return best;
   };
 
-  // 1) 首都の対空配備には対空ミサイルだけ
-  const capAir = defendObjs.find((o) => o.airOnly);
-  if (capAir) {
-    while (countOf(capAir) < capAir.guard) {
-      const u = takeNearest(capAir.at, (x) => g.defs[x.kind].category === 'sam');
-      if (!u) break;
-      getDiv(capAir).units.push(u); bump(capAir);
-    }
-  }
-  // 2) 緊急の防衛: 敵の到達コストが小さく本当に迫っている拠点だけ、近くのユニットが行く
-  //    自首都(capital)は対象外: 防衛に戦力を割かない(2026-12-08 仕様)
-  for (const o of defendObjs) {
-    if (o.airOnly || o.capital || o.enemyCost > stats.medGroundMove * 3) continue;
-    while (countOf(o) < Math.max(1, o.guard)) {
-      const u = takeNearest(o.at, (x) => distance(x, o.at) <= stats.medGroundMove * 2);
-      if (!u) break;
-      getDiv(o).units.push(u); bump(o);
+  // 1) 防衛師団: 配備希望種(アンチパターン)を近い順に割り当てる。
+  //    現ターンで攻撃可能なユニット、次の敵ターンで攻撃されるユニット、
+  //    防衛目標より敵首都への移動コストが低いヘックスのユニット、
+  //    他の防衛目標に割り当て済みのユニットは除外する。足りない分は
+  //    deficits として生産要求に回す
+  const foeCapital = capitalOf(g, foe);
+  const canAttackNow = (u: Unit): boolean =>
+    liveUnits(g, foe).some((e) => !e.carriedBy && canAttackTarget(g, u, e));
+  for (const o of [...defendObjs].sort((a, b) => a.enemyCost - b.enemyCost)) {
+    const div = getDiv(o);
+    const capCostFromObjective = foeCapital && pool[0] ? travelCost(g, { ...pool[0], x: o.at.x, y: o.at.y, z: o.at.z } as Unit, foeCapital) : Infinity;
+    const eligible = (u: Unit): boolean => {
+      if (canAttackNow(u)) return false;
+      if (threatAt(g, side, u, u.kind) > 0) return false;
+      if (foeCapital && travelCost(g, u, foeCapital) < capCostFromObjective) return false;
+      return true;
+    };
+    for (const kind of o.guardKinds ?? []) {
+      const u = takeNearest(o.at, (x) => x.kind === kind && eligible(x))
+        ?? takeNearest(o.at, (x) => isCombatKind(g, x.kind) && eligible(x));
+      if (u) { div.units.push(u); bump(o); }
+      else div.deficits.push(kind);
     }
   }
 
@@ -662,7 +839,7 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
       continue;
     }
     const anyDef = defendObjs
-      .filter((o) => !o.airOnly && !o.capital && countOf(o) < Math.max(1, o.guard))
+      .filter((o) => countOf(o) < o.guard)
       .sort((a, b) => distance(u, a.at) - distance(u, b.at))[0];
     if (anyDef) { getDiv(anyDef).units.push(u); bump(anyDef); }
   }
@@ -670,6 +847,7 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
   // カウンター編成(護衛師団以外): 目標付近の敵カテゴリを見て不足種別を算出する
   for (const d of result) {
     if (d.escort) continue; // 護衛師団の不足は編成時に算出済み
+    if (d.objective.kind === 'defend') continue; // 防衛師団の不足も編成時に算出済み
     const nearFoes = liveUnits(g, foe).filter((e) => !e.carriedBy && distance(e, d.objective.at) <= stats.medGroundMove * 2);
     const cats = new Map<string, number>();
     for (const e of nearFoes) {
