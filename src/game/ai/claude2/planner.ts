@@ -249,8 +249,8 @@ interface Objective {
   value: number;
 }
 
-function objectiveValue(pop: number, capital: boolean, enemyOwned: boolean): number {
-  return 20 + townIncome(pop) + (enemyOwned ? 15 : 0) + (capital ? 300 : 0);
+function objectiveValue(pop: number, capital: boolean, enemyOwned: boolean, medianPop: number): number {
+  return 20 + townIncome(pop, medianPop) + (enemyOwned ? 15 : 0) + (capital ? 300 : 0);
 }
 
 /** 占領の対象になる town・空港の一覧 */
@@ -262,7 +262,7 @@ function captureObjectives(ctx: Ctx): Objective[] {
     if (t.owner === side) continue;
     // 首都の近く(生産できる範囲)の town は、生産ヘックスが増えるので価値が高い
     const spawnBonus = myCap && distance(myCap, t.at) <= 5 ? 25 : 0;
-    list.push({ at: t.at, name: t.name, value: objectiveValue(t.population, t.capital === foe, t.owner === foe) + spawnBonus });
+    list.push({ at: t.at, name: t.name, value: objectiveValue(t.population, t.capital === foe, t.owner === foe, g.incomeMedianPop) + spawnBonus });
   }
   for (const a of g.airports) {
     if (a.owner === side) continue;

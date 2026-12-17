@@ -76,7 +76,7 @@ function evaluate(g: Game, side: Side): number {
   let score = 0;
   for (const u of liveUnits(g, side)) score += g.defs[u.kind].cost * (u.hp / g.defs[u.kind].hp);
   for (const u of liveUnits(g, foe)) score -= g.defs[u.kind].cost * (u.hp / g.defs[u.kind].hp);
-  const townValue = (t: Town): number => 20 + townIncome(t.population);
+  const townValue = (t: Town): number => 20 + townIncome(t.population, g.incomeMedianPop);
   for (const t of g.towns) {
     if (t.owner === side) score += townValue(t);
     else if (t.owner === foe) score -= townValue(t);
@@ -112,7 +112,7 @@ function focusTargets(g: Game, side: Side): Array<{ at: Cube; name: string }> {
   const cands: Array<{ at: Cube; name: string; score: number }> = [];
   for (const t of g.towns) {
     if (t.owner === side) continue;
-    const value = 20 + townIncome(t.population) + (t.capital === foe ? 200 : 0) + (t.airport ? 40 : 0);
+    const value = 20 + townIncome(t.population, g.incomeMedianPop) + (t.capital === foe ? 200 : 0) + (t.airport ? 40 : 0);
     cands.push({ at: t.at, name: t.name, score: value / (6 + distance(c, t.at)) });
   }
   for (const a of g.airports) {

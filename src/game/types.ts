@@ -362,6 +362,8 @@ export interface Game {
   ports: Port[];
   /** 首都から生産できる拠点までの範囲(ヘックス距離)。マップの縮尺から15km分を換算した値 */
   produceRadiusHex: number;
+  /** town収入の正規化基準: マップ内 town 人口の中央値(中央値の town が収入50になる) */
+  incomeMedianPop: number;
   /** 占領演出待ち(tryCapture が積み、画面側が消費する) */
   pendingCapture: { at: Cube; side: Side } | null;
   /** 右クリック時に左ペインへ固定表示する情報(左クリックで解除) */

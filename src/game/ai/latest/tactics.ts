@@ -188,7 +188,7 @@ function captureDenialPremium(g: Game, target: Unit): number {
   for (const t of g.towns) {
     if (t.owner === target.side) continue;
     if (distance(target, t.at) > def.move * 2) continue;
-    best = Math.max(best, townIncome(t.population));
+    best = Math.max(best, townIncome(t.population, g.incomeMedianPop));
   }
   return best * 10;
 }
@@ -220,7 +220,7 @@ function occupationPremium(ctx: Ctx, target: Unit): number {
     }
     if (dmg < victim.hp) continue; // 殺せない脅威は占領を止めない
     if (distance(target, victim) > tdef.move + range) continue; // 次ターンに届かない
-    premium = Math.max(premium, townIncome(obj.town.population) * 10);
+    premium = Math.max(premium, townIncome(obj.town.population, g.incomeMedianPop) * 10);
   }
   return premium;
 }
@@ -354,7 +354,7 @@ function retaliationBlocked(ctx: Ctx, deps: TacticsDeps, e: Unit, victim: Unit):
 function sidePower(g: Game, side: Side): number {
   let p = 0;
   for (const u of liveUnits(g, side)) p += g.defs[u.kind].cost;
-  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population) * 10;
+  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population, g.incomeMedianPop) * 10;
   return p;
 }
 
@@ -434,7 +434,7 @@ function sideValue(ctx: Ctx, side: Side): number {
   const { g } = ctx;
   let v = 0;
   for (const u of g.units) if (u.side === side && u.hp > 0) v += residualOf(g, u);
-  for (const t of g.towns) if (t.owner === side) v += townIncome(t.population) * 10;
+  for (const t of g.towns) if (t.owner === side) v += townIncome(t.population, g.incomeMedianPop) * 10;
   for (const a of g.airports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'airport') * 10;
   for (const a of g.ports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'port') * 10;
   return v;
@@ -509,7 +509,7 @@ function simulateEnemyPhase(ctx: Ctx, _deps: TacticsDeps, deadline: number): voi
         const facilities: Array<{ kind: 'town' | 'airport' | 'port'; at: Cube; owner: Side | null; value: number }> = [
           ...g.towns.filter((t) => t.owner !== foe).map((t) => ({
             kind: 'town' as const, at: t.at, owner: t.owner,
-            value: townIncome(t.population) * 10 * (t.owner === side ? 2 : 1),
+            value: townIncome(t.population, g.incomeMedianPop) * 10 * (t.owner === side ? 2 : 1),
           })),
           ...g.airports.filter((a) => a.owner !== foe).map((a) => ({
             kind: 'airport' as const, at: a.at, owner: a.owner,
@@ -601,7 +601,7 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   for (const o of ctx.occTargets.values()) {
     if (!o.town || distance(o.at, refAt) > AREA_R + 2) continue;
     townObjectiveValue = Math.max(townObjectiveValue,
-      townIncome(o.town.population) * 10 * (o.town.owner === ctx.foe ? 2 : 1));
+      townIncome(o.town.population, g.incomeMedianPop) * 10 * (o.town.owner === ctx.foe ? 2 : 1));
   }
 
   // 基準プラン1: 留まる場合(敵フェーズのみ)

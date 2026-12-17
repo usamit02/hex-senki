@@ -300,7 +300,7 @@ function ownGroundReachMap(g: Game, side: Side): Map<string, number> {
 function sidePowerTotal(g: Game, side: Side): number {
   let p = 0;
   for (const u of liveUnits(g, side)) p += g.defs[u.kind].cost;
-  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population) * 10;
+  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population, g.incomeMedianPop) * 10;
   return p;
 }
 
@@ -360,7 +360,7 @@ function buildObjectives(g: Game, side: Side, commander: Personality = PERSONALI
   // 届かないため緊急度を割り引く(盾)。経済価値×緊急度=重要度で、守る価値と配備数を決める
   const reach = enemyReachMap(g, side);
   const groundReach = enemyReachMap(g, side, 'ground'); // 地上部隊だけの到達コスト(首都防衛の判定用)
-  const incomeOf = (t: Town): number => townIncome(t.population);
+  const incomeOf = (t: Town): number => townIncome(t.population, g.incomeMedianPop);
   const ownedTowns = g.towns.filter((t) => t.owner === side);
   for (const t of ownedTowns) {
     if (t.capital === side) continue; // 自首都は防衛目標にしない(上記)
@@ -731,7 +731,7 @@ function evaluateState(g: Game, side: Side): number {
   for (const u of liveUnits(g, side)) score += g.defs[u.kind].cost * (u.hp / g.defs[u.kind].hp);
   for (const u of liveUnits(g, foe)) score -= g.defs[u.kind].cost * (u.hp / g.defs[u.kind].hp);
   // town の価値は収入(人口)に比例させる。経済価値の大きい都市の占領・防衛を優先するため
-  const townValue = (t: Town): number => 20 + townIncome(t.population);
+  const townValue = (t: Town): number => 20 + townIncome(t.population, g.incomeMedianPop);
   for (const t of g.towns) {
     if (t.owner === side) score += townValue(t);
     else if (t.owner === foe) score -= townValue(t);

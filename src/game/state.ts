@@ -22,13 +22,23 @@ import {
 } from './types';
 
 /**
- * town 1件の収入: 人口の平方根に比例させて格差を平準化する。
- * 収入 = 3 × √(人口/100) を四捨五入し、9〜90 に収める(格差は最大で10倍)。
- * 人口と収入の対応: 1,000人→9 / 10,000人→30 / 100,000人→90。
- * 旧方式(人口1,000人につき1)では最大289倍の格差があった
+ * town 1件の収入: 人口の平方根に比例させて格差を平準化し、
+ * マップ内 town 人口の中央値で正規化する(中央値の town が収入50)。
+ * 収入 = round(50 × √(人口/中央値)) を10〜100に収める(格差は最大で10倍)。
+ * マップごとに人口水準が大きく違うため、固定式では大都市マップで
+ * 大半の town が上限に張り付いてしまう(東京湾岸で平均84だった)。
  */
-export function townIncome(population: number): number {
-  return Math.min(90, Math.max(9, 3 * Math.round(Math.sqrt(population / 100))));
+export function townIncome(population: number, medianPop: number): number {
+  if (!(medianPop > 0)) return 50;
+  return Math.min(100, Math.max(10, Math.round(50 * Math.sqrt(population / medianPop))));
+}
+
+/** town 人口の中央値(収入の正規化基準)。town が無ければ0 */
+export function medianTownPop(towns: Town[]): number {
+  if (towns.length === 0) return 0;
+  const pops = towns.map((t) => t.population).sort((a, b) => a - b);
+  const mid = Math.floor(pops.length / 2);
+  return pops.length % 2 === 1 ? pops[mid] : (pops[mid - 1] + pops[mid]) / 2;
 }
 /** 生産対象になる占領 towns の範囲: 首都からこの距離(ヘックス数)以内にある towns */
 /** 首都から生産できる拠点までの範囲(km)。マップの縮尺(hex_diameter_km)からヘックス数に換算する */
@@ -73,7 +83,7 @@ export const ownedTowns = (g: Game, side: Side): Town[] => g.towns.filter((t) =>
 export function income(g: Game, side: Side): number {
   let base: number;
   if (g.towns.length > 0) {
-    base = ownedTowns(g, side).reduce((sum, t) => sum + townIncome(t.population), 0);
+    base = ownedTowns(g, side).reduce((sum, t) => sum + townIncome(t.population, g.incomeMedianPop), 0);
   } else {
     base = BASE_INCOME + CITY_INCOME * citiesOf(g, side).length;
   }
@@ -356,6 +366,7 @@ export function createGame(defs: UnitDefs, map: MapData, settings: GameSettings 
   const game: Game = {
     defs, settings, delegations: [], width, height, tiles, tilesById, airports, ports,
     produceRadiusHex: produceRadiusHexOf(map),
+    incomeMedianPop: medianTownPop(towns),
     roads: resolveLines('road', map.roads, tilesById),
     rivers: resolveLines('river', map.rivers, tilesById),
     towns,

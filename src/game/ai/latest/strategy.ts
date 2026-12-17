@@ -66,7 +66,7 @@ const foeOf = (s: Side): Side => (s === 'p' ? 'e' : 'p');
 function powerOf(g: Game, side: Side): number {
   let p = 0;
   for (const u of liveUnits(g, side)) p += g.defs[u.kind].cost;
-  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population) * 10;
+  for (const t of g.towns) if (t.owner === side) p += townIncome(t.population, g.incomeMedianPop) * 10;
   return p;
 }
 
@@ -379,7 +379,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   /** 目標の収入換算。空港・港は優先度で決まる(facilityCaptureValue) */
   // 敵所有 town は収入の二重効果(自軍増+敵減)で中立の2倍の価値
   const incomeOfObj = (o: Objective): number => (o.town
-    ? townIncome(o.town.population) * (o.town.owner === foe ? 2 : 1)
+    ? townIncome(o.town.population, g.incomeMedianPop) * (o.town.owner === foe ? 2 : 1)
     : facilityCaptureValue(g, side, o.at, o.port ? 'port' : 'airport'));
   const distCache: DistCache = new Map();
   const infantries = liveUnits(g, side).filter((u) => g.defs[u.kind].canCapture && !u.carriedBy);
@@ -466,7 +466,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
           // town が歩兵移動力×2ターン(6ヘックス)以内の間隔で連続する経路は
           // 徒歩で占領を連続できるため輸送不要。輸送はチェーンが途切れる
           // 長距離ジャンプ(2ターン以上短縮できる場合)にだけ割く
-          const benefit = walk - ride >= 2 ? townIncome(o.town!.population) * (walk - ride) : 0;
+          const benefit = walk - ride >= 2 ? townIncome(o.town!.population, g.incomeMedianPop) * (walk - ride) : 0;
           const mul = openingDash < 2 ? 1 : paybackMul;
           if (benefit >= truckCost * mul) openingDash++;
         }
@@ -503,7 +503,7 @@ export function assessStrategy(g: Game, side: Side, objectives: Objective[], com
   for (const o of captureObjs) {
     let chain = 0;
     for (const u of captureObjs) {
-      if (u !== o && u.town && distance(o.at, u.at) <= 8) chain += townIncome(u.town.population);
+      if (u !== o && u.town && distance(o.at, u.at) <= 8) chain += townIncome(u.town.population, g.incomeMedianPop);
     }
     chainOf.set(o, chain);
   }
