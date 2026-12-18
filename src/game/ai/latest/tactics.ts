@@ -9,6 +9,7 @@ import type { Cube, Game, Side, Tile, Unit, WeaponDef } from '../../types';
 import type { AiAction, Personality } from '../types';
 import type { Ctx } from './planner';
 import { facilityCaptureValue } from './strategy';
+import { perHp, residualOf, sideValue as sideValueOf } from './value';
 
 /**
  * 戦術層(連携交戦)。師団(戦略層)は無視し、戦闘ユニットだけを師団横断で参加させる。
@@ -59,23 +60,16 @@ export interface TacticsDeps {
   notifyCheer?: (line: string) => void;
 }
 
-/** 基準ヘックスから戦術エリアとする距離 */
-const AREA_R = 2;
-/** 比較検討する基準ユニットの数 */
-const MAX_CANDIDATES = 3;
-/** 1ターンに実施する交戦の上限 */
-const MAX_ENGAGEMENTS = 3;
-/** 1交戦に参加させる自軍ユニットの上限 */
-const MAX_ATTACKERS = 8;
-/** 戦術評価に使う時間の目安(これを超えたら新しい交戦・候補の評価を始めない) */
-const TIME_BUDGET_MS = 8000;
+/**
+ * 戦術評価に使う時間の目安(これを超えたら新しい交戦・候補の評価を始めない)。
+ * 交戦回数・候補数・参加数・エリア半径の上限は置かない: 交戦すべき場面で
+ * 1ターン見送ると勝敗が決し得るため、イベントそのものをなくす制限はしない。
+ * 制限時間で最良に至らないのは許容する。エリアは基準pユニットと、
+ * 実移動コストで基準ヘックスに到達可能なcユニット群(間接兵器含む)で定義する
+ */
+const TIME_BUDGET_MS = 60000;
 
 const idxOf = (g: Game, u: Unit): number => g.units.indexOf(u);
-/** 1HPあたりの価値(ゴールド換算)。戦果と損失を同じ通貨で比べるために使う */
-const perHp = (g: Game, kind: string): number => g.defs[kind].cost / g.defs[kind].hp;
-/** ユニット残存価値(コスト×残HP/最大HP)。撃破ボーナスは置かない:
- * 撃破した敵が報復できない効果は報復シミュレーションで自動的に入る */
-const residualOf = (g: Game, u: Unit): number => u.hp > 0 ? g.defs[u.kind].cost * u.hp / g.defs[u.kind].hp : 0;
 
 // ---------- 評価用の一時適用と巻き戻し(オブジェクト同一性を保つ) ----------
 
@@ -430,15 +424,7 @@ function applyOption(ctx: Ctx, opt: AttackOption, buf: Buf): { gain: number; los
  * + 空港・港の優先価値×10ターン。搭載ユニットも残存価値に含める
  * (損害は輸送+搭乗ユニットで計算する)
  */
-function sideValue(ctx: Ctx, side: Side): number {
-  const { g } = ctx;
-  let v = 0;
-  for (const u of g.units) if (u.side === side && u.hp > 0) v += residualOf(g, u);
-  for (const t of g.towns) if (t.owner === side) v += townIncome(t.population, g.incomeMedianPop) * 10;
-  for (const a of g.airports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'airport') * 10;
-  for (const a of g.ports) if (a.owner === side) v += facilityCaptureValue(g, side, a.at, 'port') * 10;
-  return v;
-}
+const sideValue = (ctx: Ctx, side: Side): number => sideValueOf(ctx.g, side);
 
 interface EnemyOption {
   unit: Unit;
@@ -584,13 +570,20 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   const { g, commander } = ctx;
   const refAt: Cube = { x: ref.x, y: ref.y, z: ref.z };
   const saved = saveState(g);
-  const targets = liveUnits(g, ctx.foe).filter((e) => !e.carriedBy && distance(e, refAt) <= AREA_R);
-  const pool = friendlyPool(ctx, deps)
-    .map((u) => ({ u, opts: attackOptions(ctx, deps, u, targets) }))
-    .filter((x) => x.opts.length > 0)
-    .sort((a, b) => distance(a.u, refAt) - distance(b.u, refAt))
-    .slice(0, MAX_ATTACKERS)
-    .map((x) => x.u);
+  // エリア: 基準ヘックスに到達可能な味方(移動後攻撃可能、間接兵器は射程内)と、
+  // その味方が攻撃し得る敵全て。半径や参加数の枠は置かない
+  const pool = friendlyPool(ctx, deps).filter((u) => {
+    const def = g.defs[u.kind];
+    const d = distance(u, refAt);
+    return def.weapons.some((w) => {
+      const minR = w.minRange ?? 1;
+      return deps.isIndirectUnit(g, u.kind)
+        ? d >= minR && d <= w.range
+        : d <= def.move + w.range;
+    });
+  });
+  const targets = liveUnits(g, ctx.foe).filter((e) => !e.carriedBy
+    && (e === ref || pool.some((u) => attackOptions(ctx, deps, u, [e]).length > 0)));
   if (pool.length === 0 || targets.length === 0) { loadState(g, saved); return null; }
   const deadline = t0 + TIME_BUDGET_MS;
   const ownBefore = sideValue(ctx, ctx.side);
@@ -599,7 +592,7 @@ function evaluateEngagement(ctx: Ctx, deps: TacticsDeps, ref: Unit, t0: number):
   // 占領できるかは tactics で数ターン予測しない)
   let townObjectiveValue = 0;
   for (const o of ctx.occTargets.values()) {
-    if (!o.town || distance(o.at, refAt) > AREA_R + 2) continue;
+    if (!o.town || distance(o.at, refAt) > 4) continue;
     townObjectiveValue = Math.max(townObjectiveValue,
       townIncome(o.town.population, g.incomeMedianPop) * 10 * (o.town.owner === ctx.foe ? 2 : 1));
   }
@@ -764,12 +757,12 @@ function findCandidates(ctx: Ctx, deps: TacticsDeps, engagedAt: Cube[]): Unit[] 
   const scored: Array<{ e: Unit; score: number }> = [];
   for (const e of liveUnits(g, foe)) {
     if (e.carriedBy) continue;
-    if (engagedAt.some((at) => distance(e, at) <= AREA_R)) continue;
+    if (engagedAt.some((at) => at.x === e.x && at.y === e.y && at.z === e.z)) continue;
     // 今ターン誰かがエリア内へ攻撃できる見込みがなければ候補にしない
     const reachableFoe = pool.some((f) => {
       const fd = g.defs[f.kind];
       const maxRange = Math.max(0, ...fd.weapons.map((w) => w.range));
-      return distance(f, e) <= fd.move + maxRange + AREA_R;
+      return distance(f, e) <= fd.move + maxRange;
     });
     if (!reachableFoe) continue;
     const def = g.defs[e.kind];
@@ -778,16 +771,12 @@ function findCandidates(ctx: Ctx, deps: TacticsDeps, engagedAt: Cube[]): Unit[] 
     if (tile) score += TERRAINS[tile.terrain].defense * 15; // 山・森など防御側に有利な場所
     if (townAt(g, e) || airportAt(g, e)) score += 45; // town・空港の上にいる敵
     if (def.canCapture && myFacilityAts.some((at) => distance(e, at) <= 6)) score += 30; // 自軍拠点に迫る占領役
-    if (occAts.some((at) => distance(e, at) <= AREA_R + 1)) score += 25; // 占領目標の周辺を塞ぐ敵
+    if (occAts.some((at) => distance(e, at) <= 3)) score += 25; // 占領目標の周辺を塞ぐ敵
     scored.push({ e, score });
   }
   scored.sort((a, b) => b.score - a.score);
   const picked: Unit[] = [];
-  for (const { e } of scored) {
-    if (picked.length >= MAX_CANDIDATES) break;
-    if (picked.some((p) => distance(p, e) <= AREA_R)) continue;
-    picked.push(e);
-  }
+  for (const { e } of scored) picked.push(e);
   return picked;
 }
 
@@ -998,7 +987,9 @@ function cheerLineFor(commander: Personality): string {
   return CHEER_LINES[commander.name] ?? '大戦果！';
 }
 
-export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => boolean): void {
+/** 交戦を実行し、実際に交戦した基準pユニット集合を返す(formation の排他判定用) */
+export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => boolean): Set<Unit> {
+  const engagedRefs = new Set<Unit>();
   const { g } = ctx;
   const t0 = Date.now();
   planWithdrawals(ctx, deps);
@@ -1006,7 +997,7 @@ export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => bool
   const medGround = groundMoves.length ? groundMoves[Math.floor(groundMoves.length / 2)] : 5;
   const engagedAt: Cube[] = [];
 
-  for (let round = 0; round < MAX_ENGAGEMENTS; round++) {
+  for (;;) {
     if (g.over || shouldStop?.()) break;
     if (Date.now() - t0 > TIME_BUDGET_MS) break;
     const candidates = findCandidates(ctx, deps, engagedAt);
@@ -1018,6 +1009,8 @@ export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => bool
     }
     if (!accepted) break;
     engagedAt.push(accepted.refAt);
+    const refUnit = liveUnits(g, ctx.foe).find((e) => e.x === accepted.refAt.x && e.y === accepted.refAt.y && e.z === accepted.refAt.z);
+    if (refUnit) engagedRefs.add(refUnit);
     // 大戦果の演出: 3ユニット以上の連続攻撃で、敵に味方の2倍以上の経済価値損失を
     // 与えた交戦が成立するたびに、セリフの合成開始を通知し、交戦の行動の直後
     // (追従移動より前)に再生マーカーを置く。再生はマーカーの実行時点
@@ -1040,4 +1033,5 @@ export function planTactics(ctx: Ctx, deps: TacticsDeps, shouldStop?: () => bool
   }
 
   if (!g.over && !shouldStop?.()) soloPhase(ctx, deps, t0);
+  return engagedRefs;
 }

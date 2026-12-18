@@ -50,6 +50,7 @@ import type { Airport, Cube, Game, Side, Tile, Town, Unit } from '../../types';
 import type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 export type { AiAction, Personality, PlanOptions, PlanResult } from '../types';
 import { planTactics } from './tactics';
+import { planFormation } from './formation';
 import type { TacticsDeps } from './tactics';
 import { assessStrategy, facilityCaptureValue, type StrategyAssessment } from './strategy';
 
@@ -2353,7 +2354,7 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
 
   // 戦術フェーズ: 師団の行動より前に、戦闘ユニットだけを師団横断で連携交戦させる。
   // 攻撃の判断はここで尽きるため、後段の actCombatUnit は移動だけを決める
-  planTactics(ctx, {
+  const engagedRefs = planTactics(ctx, {
     ...TACTICS_DEPS,
     // 大戦果の演出は逐次実行モードでのみ通知する(非逐次では試行が複数回走り、
     // 採用されなかった試行のセリフまで合成が始まってしまうため)
@@ -2363,13 +2364,18 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
     : undefined);
   flush();
 
+  // 前線形成フェーズ: tactics が全ての検討・実行を終えた後に発動する。
+  // formation が配置を確定したユニットは planner の単純判断から外れる
+  const formationHandled = planFormation(ctx, { isCombatKind, isIndirectUnit }, engagedRefs);
+  flush();
+
   for (const item of items) {
     if (g.over) break;
     // 逐次実行モードでは、打ち切り(停止ボタン・期限)をユニット単位で確認する
     if (opts.stream && (opts.shouldStop?.() || (opts.deadlineMs !== undefined && Date.now() > opts.deadlineMs))) break;
     if ('occupation' in item) { actOccupation(ctx); flush(); continue; }
     const { u, div } = item;
-    if (u.hp <= 0 || u.acted || u.carriedBy) continue;
+    if (u.hp <= 0 || u.acted || u.carriedBy || formationHandled.has(u)) continue;
     if (g.defs[u.kind].isSupply) actSupplyUnit(ctx, u, div);
     else actCombatUnit(ctx, u, div);
     flush();
