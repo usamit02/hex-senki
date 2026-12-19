@@ -48,7 +48,7 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
       row.className = 'save-row';
       const info = document.createElement('span');
       const d = new Date(e.savedAt);
-      info.textContent = `${e.label} / ターン${e.data.turn} / ${d.toLocaleString('ja-JP')}`;
+      info.textContent = `${e.data.mapName ?? e.label} / ターン${e.data.turn} / ${d.toLocaleString('ja-JP')}`;
       const load = document.createElement('button');
       load.type = 'button';
       load.textContent = '読み込む';

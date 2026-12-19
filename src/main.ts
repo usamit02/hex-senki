@@ -1173,7 +1173,7 @@ const hud = createHud({
   onSave: () => {
     const g = game;
     if (!g) return;
-    const label = `${getTheme(g.settings.theme).label} ターン${g.turn}`;
+    const label = mapData?.name ?? 'マップ';
     if (addSave(g, label, mapData, mapFileName)) {
       g.message = 'セーブしました。';
     } else {
