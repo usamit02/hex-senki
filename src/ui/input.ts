@@ -93,6 +93,13 @@ export function handleHexClick(
         }
       }
     }
+    // 空母等の発艦: 前ターンから搭載し行動可能な搭載ユニットは、輸送側の行動前でも
+    // 搭載ユニットの移動範囲内のヘックスへ直接降車(発艦)できる
+    if (!u && distance(sel, t) > 1) {
+      const launchable = cargoList(g, sel).filter((c) => disembarkActionable(g, sel, c)
+        && reachable(g, c).has(key(t)));
+      if (launchable.length > 0 && onDisembarkRequest?.(sel, t, launchable, !!g.reach?.has(key(t)) && !sel.moved, screen)) return;
+    }
     if (!u && g.reach?.has(key(t)) && !sel.moved) {
       moveUnit(g, sel, t, g.reach?.get(key(t)) ?? 0);
       g.reach = null;

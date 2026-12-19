@@ -1321,7 +1321,9 @@ const inputDeps: InputDeps = {
       return {
         label: `${g.defs[c.kind].name}(HP${c.hp})を降車${actionable ? '(行動可)' : ''}`,
         run: () => {
+          const launchDist = Math.abs(tile.x - carrier.x) + Math.abs(tile.y - carrier.y) + Math.abs(tile.z - carrier.z);
           if (disembarkUnit(g, carrier, tile, c)) {
+            if (actionable && launchDist > 2) c.moved = true; // 直接発艦した分は移動済み
             if (actionable) {
               // 降車後に行動できる場合はそのユニットを選択して移動範囲を出す
               g.selected = c;

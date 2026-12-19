@@ -63,7 +63,6 @@ export const PERSONALITIES: Record<string, Personality> = {
   tricky: { name: '奇策好き', aggression: 1.1, defense: 0.9, supply: 0.9, risk: 1.5, repair: 0.9 },
   careless: { name: 'そそっかしい', aggression: 1, defense: 1, supply: 0.7, risk: 1.2, repair: 0.6 },
 };
-const DIVISION_COMMANDERS = ['balanced', 'aggressive', 'defensive', 'supply', 'tricky', 'careless'];
 
 
 
@@ -662,7 +661,7 @@ function travelCost(g: Game, mover: Unit, to: Cube): number {
   return dist.get(key(goal)) ?? Infinity;
 }
 
-function buildDivisions(g: Game, side: Side, objectives: Objective[], commander: Personality, turn: number, scopeUnits?: Set<Unit>, occTargets?: Map<Unit, Objective>, strategy?: StrategyAssessment | null): Division[] {
+function buildDivisions(g: Game, side: Side, objectives: Objective[], commander: Personality, _turn: number, scopeUnits?: Set<Unit>, occTargets?: Map<Unit, Objective>, strategy?: StrategyAssessment | null): Division[] {
   const stats = aiStats(g);
   const foe = foeOf(side);
   // 戦況: 優位なときだけ「念のため」の護衛を許し、拮抗・不利では実脅威がある目標にだけ付ける
@@ -673,7 +672,7 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
   const mkDiv = (o: Objective, escort?: Unit): Division => {
     const d: Division = {
       id: result.length, objective: o, escort, units: [],
-      personality: PERSONALITIES[DIVISION_COMMANDERS[(result.length + turn) % DIVISION_COMMANDERS.length]],
+      personality: commander, // 師団司令官はゲーム設定に従う(師団ごとの性格差は設けない)
       deficits: [],
     };
     result.push(d);

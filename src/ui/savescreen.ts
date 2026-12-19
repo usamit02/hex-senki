@@ -1,5 +1,4 @@
 import type { SaveEntry } from '../game/save';
-import { getTheme } from '../game/themes';
 import { bgmPlay, bgmState, bgmStop } from '../audio/bgm';
 
 /** セーブ選択画面(起動時・ロード時)。一覧から選んで読み込む */
@@ -49,8 +48,7 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
       row.className = 'save-row';
       const info = document.createElement('span');
       const d = new Date(e.savedAt);
-      const themeLabel = getTheme(e.data.settings.theme).label;
-      info.textContent = `${e.label} / ${themeLabel} / ターン ${e.data.turn} / ${d.toLocaleString('ja-JP')}`;
+      info.textContent = `${e.label} / ターン${e.data.turn} / ${d.toLocaleString('ja-JP')}`;
       const load = document.createElement('button');
       load.type = 'button';
       load.textContent = '読み込む';
