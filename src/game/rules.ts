@@ -38,18 +38,28 @@ export function weaponVs(w: WeaponDef, defenderCategory: string): number {
 }
 
 /** その距離で使える武装のうち、最も有効なもの(残弾切れは使えない)。無ければ null */
+/**
+ * 武装選択: 全滅できる武装が複数あれば残弾数の多い方を選び、
+ * 全滅できないときは一番ダメージを与えられる武装を選ぶ
+ */
+function selectWeapon(g: Game, attacker: Unit, defender: Unit, candidates: WeaponDef[]): WeaponDef | null {
+  if (candidates.length === 0) return null;
+  const lethal = candidates.filter((w) => calcDamage(g, attacker, defender, w) >= defender.hp);
+  if (lethal.length > 0) {
+    const ammoLeft = (w: WeaponDef): number => (w.ammo < 0 ? Infinity : (attacker.ammo[w.name] ?? 0));
+    return lethal.reduce((a, b) => (ammoLeft(b) > ammoLeft(a) ? b : a));
+  }
+  return candidates.reduce((a, b) => (calcDamage(g, attacker, defender, b) > calcDamage(g, attacker, defender, a) ? b : a));
+}
+
 export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride?: number): WeaponDef | null {
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
-  let best: WeaponDef | null = null;
-  let bestScore = 0;
-  for (const w of g.defs[attacker.kind].weapons) {
-    if (dist < w.minRange || dist > w.range) continue;
-    if (g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0) continue;
-    const score = w.power * weaponVs(w, dCat);
-    if (score > bestScore) { bestScore = score; best = w; }
-  }
-  return best;
+  const candidates = g.defs[attacker.kind].weapons.filter((w) =>
+    dist >= w.minRange && dist <= w.range
+    && weaponVs(w, dCat) > 0
+    && !(g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0));
+  return selectWeapon(g, attacker, defender, candidates);
 }
 
 /**
@@ -61,17 +71,14 @@ export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride
 export function pickWeaponAfterMove(g: Game, attacker: Unit, defender: Unit, distOverride?: number): WeaponDef | null {
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
-  let best: WeaponDef | null = null;
-  let bestScore = 0;
-  for (const w of g.defs[attacker.kind].weapons) {
+  const candidates = g.defs[attacker.kind].weapons.filter((w) => {
+    if (w.range >= 2 && w.minRange > 1) return false;
     const effRange = w.range >= 2 && w.minRange <= 1 ? 1 : w.range;
-    if (w.range >= 2 && w.minRange > 1) continue;
-    if (dist < w.minRange || dist > effRange) continue;
-    if (g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0) continue;
-    const score = w.power * weaponVs(w, dCat);
-    if (score > bestScore) { bestScore = score; best = w; }
-  }
-  return best;
+    return dist >= w.minRange && dist <= effRange
+      && weaponVs(w, dCat) > 0
+      && !(g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0);
+  });
+  return selectWeapon(g, attacker, defender, candidates);
 }
 
 /** 射程2以上の武装を持つユニットか(自走砲など) */
