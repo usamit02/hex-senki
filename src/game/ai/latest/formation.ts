@@ -90,28 +90,32 @@ function loadUnits(ctx: Ctx, saved: SavedUnit[]): void {
 /** town等の10ターン収入。敵所有は倍 */
 function facilityAmount(ctx: Ctx, units: Unit[], forSide: 'own' | 'foe'): number {
   const { g, side, foe } = ctx;
+  const ownerSide = forSide === 'own' ? side : foe;
+  const enemySide = forSide === 'own' ? foe : side;
   const items = new Map<string, number>();
   const reachSets = units.filter((u) => u.hp > 0).map((u) => reachable(g, u));
   const canReach = (at: { x: number; y: number; z: number }): boolean =>
     reachSets.some((r) => r.has(key(at)));
+  // 自分が所有していない town等のみ(中立は等倍、敵所有は倍。自軍所有は含めない)
   for (const t of g.towns) {
-    if (forSide === 'own' ? t.owner === foe : t.owner === side) {
-      // 自分が奪う側: 敵所有は倍(自軍収入増+敵収入減)
-      if (canReach(t.at)) items.set(`town:${key(t.at)}`, townIncome(t.population, g.incomeMedianPop) * 10 * 2);
-    } else if (canReach(t.at)) {
-      items.set(`town:${key(t.at)}`, townIncome(t.population, g.incomeMedianPop) * 10);
+    if (t.owner === ownerSide) continue;
+    if (canReach(t.at)) {
+      const v = townIncome(t.population, g.incomeMedianPop) * 10;
+      items.set(`town:${key(t.at)}`, t.owner === enemySide ? v * 2 : v);
     }
   }
   for (const a of g.airports) {
+    if (a.owner === ownerSide) continue;
     if (canReach(a.at)) {
-      const v = facilityCaptureValue(g, side, a.at, 'airport') * 10;
-      items.set(`airport:${key(a.at)}`, a.owner === (forSide === 'own' ? foe : side) ? v * 2 : v);
+      const v = facilityCaptureValue(g, ownerSide, a.at, 'airport') * 10;
+      items.set(`airport:${key(a.at)}`, a.owner === enemySide ? v * 2 : v);
     }
   }
   for (const a of g.ports) {
+    if (a.owner === ownerSide) continue;
     if (canReach(a.at)) {
-      const v = facilityCaptureValue(g, side, a.at, 'port') * 10;
-      items.set(`port:${key(a.at)}`, a.owner === (forSide === 'own' ? foe : side) ? v * 2 : v);
+      const v = facilityCaptureValue(g, ownerSide, a.at, 'port') * 10;
+      items.set(`port:${key(a.at)}`, a.owner === enemySide ? v * 2 : v);
     }
   }
   return [...items.values()].reduce((s, v) => s + v, 0);
@@ -305,7 +309,8 @@ export function planFormation(
       // c移動後に攻撃できるpを punits に加える
       const punits = foeCombat.filter((p) => !engagedRefs.has(p)
         && cunits.some((c) => canEngageNextTurn(ctx, deps, p, c)));
-      const pamount1 = facilityAmount(ctx, punits, 'foe');
+      // amount は最初の集合 punits0 で固定する(追加されたpは攻撃総当たりのみに使う)
+      const pamount1 = facilityAmount(ctx, punits0, 'foe');
       const camount1 = facilityAmount(ctx, cunits, 'own');
       const amountDiff = (camount - pamount) - (camount1 - pamount1);
       // pの攻撃総当たり(cost)。ctown上損失0
