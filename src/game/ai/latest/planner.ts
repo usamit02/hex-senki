@@ -866,38 +866,81 @@ function buildDivisions(g: Game, side: Side, objectives: Objective[], commander:
 }
 
 // ---------- 評価 ----------
-/** そのヘックスに自軍ユニット(kind)が立つ場合に、来ターン敵から受ける見込みダメージ */
+/**
+ * そのヘックスに自軍ユニット(kind)が立つ場合に、来ターン敵から受ける見込みダメージ。
+ * 純利益判定と脅威分散(2026-12-20 本人決定):
+ * 敵ごとに、攻撃で得る価値から報復で失う価値を引いた純利益を狙いやすさとし、
+ * 純利益が0以下の対象への脅威は0。脅威予算(与ダメージ)は狙いやすさに比例して
+ * 対象へ配分する(敵1ユニットが攻撃できるのは1対象だけのため)。
+ * これにより航空1機で多数のユニットや生産ヘックスが一律に死地判定されるのを避ける。
+ */
 function threatAt(g: Game, side: Side, at: Cube, kind: string): number {
   const foe = foeOf(side);
   const myDef = g.defs[kind];
   const tile = tileAt(g, at);
   const terrainDef = tile && myDef.domain === 'ground' ? TERRAINS[tile.terrain].defense : 0;
+  const friends = liveUnits(g, side).filter((u) => !u.carriedBy);
+  // 敵が対象を攻撃した後、味方が報復で与えられる最大ダメージ価値(最良の報復役1体)
+  const retaliationValue = (enemy: Unit, targetAt: Cube): number => {
+    const ed = g.defs[enemy.kind];
+    let best = 0;
+    for (const f of friends) {
+      if (f === enemy) continue;
+      const fd = g.defs[f.kind];
+      for (const w of fd.weapons) {
+        const vs = w.vs?.[ed.category] ?? 0;
+        if (vs <= 0) continue;
+        const minR = w.minRange ?? 1;
+        const d = distance(f, targetAt);
+        const canHit = isIndirectUnit(g, f.kind)
+          ? d >= minR && d <= w.range + 1
+          : d <= fd.move + w.range;
+        if (!canHit) continue;
+        const dmg = Math.max(0, Math.round(w.power * vs) - ed.defense);
+        best = Math.max(best, dmg * (ed.cost / ed.hp));
+      }
+    }
+    return best;
+  };
+  const damageOf = (e: Unit, targetAt: Cube, targetKind: string): number => {
+    const ed = g.defs[e.kind];
+    const td = g.defs[targetKind];
+    const tTile = tileAt(g, targetAt);
+    const tDef = tTile && td.domain === 'ground' ? TERRAINS[tTile.terrain].defense : 0;
+    const d = distance(e, targetAt);
+    let best = 0;
+    for (const w of ed.weapons) {
+      const vs = w.vs?.[td.category] ?? 0;
+      if (vs <= 0) continue;
+      const minR = w.minRange ?? 1;
+      if (d >= minR && d <= w.range) best = Math.max(best, w.power * vs);
+      else if ((w.range < 2 || minR <= 1) && d <= ed.move + 1) best = Math.max(best, w.power * vs);
+    }
+    return Math.max(0, Math.round(best) - (td.defense + tDef));
+  };
+  void terrainDef;
   const parts: number[] = [];
   for (const e of liveUnits(g, foe)) {
     if (e.carriedBy) continue;
     const ed = g.defs[e.kind];
     if (ed.weapons.length === 0) continue;
-    const d = distance(e, at);
-    let best = 0;
-    for (const w of ed.weapons) {
-      const vs = w.vs?.[myDef.category] ?? 0;
-      if (vs <= 0) continue;
-      const minR = w.minRange ?? 1;
-      // その場から撃てる場合(射程と最小射程の範囲内)
-      if (d >= minR && d <= w.range) {
-        best = Math.max(best, w.power * vs);
-      } else if ((w.range < 2 || minR <= 1) && d <= ed.move + 1) {
-        // 移動後に撃てるのは射程1の武装と、最小射程1以下の長射程武装を射程1で使う場合だけ(エンジンの規則)。
-        // 対空ミサイル(射程2〜5、最小射程2)のように移動と発射が両立しない武装は、
-        // 射程の外・最小射程の内側では次ターンの脅威にならない
-        best = Math.max(best, w.power * vs);
-      }
+    const dmg = damageOf(e, at, kind);
+    if (dmg <= 0) continue;
+    const gain = dmg * (myDef.cost / myDef.hp);
+    const wHere = Math.max(0, gain - retaliationValue(e, at));
+    if (wHere <= 0) continue; // 純利益が無い攻撃は脅威にならない
+    // 他の味方対象への狙いやすさ合計(脅威分散の分母)
+    let sumW = wHere;
+    for (const f of friends) {
+      if (equals(f, at)) continue;
+      const fd = g.defs[f.kind];
+      const fDmg = damageOf(e, f, f.kind);
+      if (fDmg <= 0) continue;
+      const fGain = fDmg * (fd.cost / fd.hp);
+      sumW += Math.max(0, fGain - retaliationValue(e, f));
     }
-    const v = Math.max(0, Math.round(best) - (myDef.defense + terrainDef));
-    if (v > 0) parts.push(v);
+    parts.push(dmg * (wHere / sumW));
   }
-  // 1ヘックスを同時に攻撃できる敵は限られるため、脅威は大きい順に最大3体分までとする。
-  // 全体を単純合計すると、戦車集団の小さな対空ダメージ(1ずつ)でも高額ユニットが過剰に怯えてしまう
   parts.sort((a, b) => b - a);
   return parts.slice(0, 3).reduce((s, v) => s + v, 0);
 }
