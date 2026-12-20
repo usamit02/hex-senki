@@ -1,11 +1,11 @@
-import { distance, equals, key } from '../../hex';
+import { distance, equals, key, neighbors } from '../../hex';
 import {
   attack, canAttackTarget, confirmUnit, moveUnit, pickWeaponAfterMove, reachable,
 } from '../../rules';
 import { airportAt, liveUnits, tileAt, townAt, townIncome } from '../../state';
 import type { Tile, Unit } from '../../types';
 import type { Ctx } from './planner';
-import { facilityCaptureValue } from './strategy';
+import { TERRAINS } from '../../terrain';
 import { damageValue, residualOf } from './value';
 
 /**
@@ -87,38 +87,69 @@ function loadUnits(ctx: Ctx, saved: SavedUnit[]): void {
   });
 }
 
-/** town等の10ターン収入。敵所有は倍 */
-function facilityAmount(ctx: Ctx, units: Unit[], forSide: 'own' | 'foe'): number {
-  const { g, side, foe } = ctx;
-  const ownerSide = forSide === 'own' ? side : foe;
-  const enemySide = forSide === 'own' ? foe : side;
-  const items = new Map<string, number>();
-  const reachSets = units.filter((u) => u.hp > 0).map((u) => reachable(g, u));
-  const canReach = (at: { x: number; y: number; z: number }): boolean =>
-    reachSets.some((r) => r.has(key(at)));
-  // 自分が所有していない town等のみ(中立は等倍、敵所有は倍。自軍所有は含めない)
+/**
+ * amount(2026-12-20 本人決定): 敵townへの到達ターン勾配(収入×(10-到達ターン)、
+ * 敵方2倍は廃止)+1ターンで到達できる中立town(収入×10、和集合)。
+ * ユニットごとに合計する。航空は amount に含めない。
+ * 距離場は多始点ダイクストラで1回だけ事前計算する。
+ */
+interface TownField { cost: number; income: number }
+function buildTownField(ctx: Ctx, owner: 'p' | 'e'): Map<string, TownField> {
+  const { g } = ctx;
+  const field = new Map<string, TownField>();
+  const open: Array<{ at: { x: number; y: number; z: number }; cost: number; income: number }> = [];
   for (const t of g.towns) {
-    if (t.owner === ownerSide) continue;
-    if (canReach(t.at)) {
-      const v = townIncome(t.population, g.incomeMedianPop) * 10;
-      items.set(`town:${key(t.at)}`, t.owner === enemySide ? v * 2 : v);
+    if (t.owner !== owner) continue;
+    const income = townIncome(t.population, g.incomeMedianPop);
+    field.set(key(t.at), { cost: 0, income });
+    open.push({ at: t.at, cost: 0, income });
+  }
+  while (open.length) {
+    open.sort((a, b) => a.cost - b.cost);
+    const cur = open.shift()!;
+    const curField = field.get(key(cur.at));
+    if (!curField || cur.cost > curField.cost) continue;
+    for (const n of neighbors(cur.at)) {
+      const tile = tileAt(g, n);
+      if (!tile) continue;
+      const step = tile.facility || tile.hasRoad ? 1 : TERRAINS[tile.terrain].moveCost;
+      if (!Number.isFinite(step)) continue;
+      const nc = cur.cost + step;
+      const old = field.get(key(n));
+      if (!old || nc < old.cost) {
+        field.set(key(n), { cost: nc, income: cur.income });
+        open.push({ at: n, cost: nc, income: cur.income });
+      }
     }
   }
-  for (const a of g.airports) {
-    if (a.owner === ownerSide) continue;
-    if (canReach(a.at)) {
-      const v = facilityCaptureValue(g, ownerSide, a.at, 'airport') * 10;
-      items.set(`airport:${key(a.at)}`, a.owner === enemySide ? v * 2 : v);
+  return field;
+}
+
+function gradientAmount(
+  ctx: Ctx, units: Unit[], field: Map<string, TownField>,
+): number {
+  const { g } = ctx;
+  let total = 0;
+  const ground = units.filter((u) => u.hp > 0 && g.defs[u.kind].domain === 'ground');
+  for (const u of ground) {
+    const f = field.get(key(u));
+    if (f) {
+      const turns = Math.ceil(f.cost / Math.max(1, g.defs[u.kind].move));
+      total += f.income * Math.max(0, 10 - turns);
     }
   }
-  for (const a of g.ports) {
-    if (a.owner === ownerSide) continue;
-    if (canReach(a.at)) {
-      const v = facilityCaptureValue(g, ownerSide, a.at, 'port') * 10;
-      items.set(`port:${key(a.at)}`, a.owner === enemySide ? v * 2 : v);
+  // 1ターンで到達できる中立town(和集合)
+  const neutral = new Set<string>();
+  const reachSets = ground.map((u) => reachable(g, u));
+  for (const t of g.towns) {
+    if (t.owner !== null) continue;
+    if (reachSets.some((r) => r.has(key(t.at)))) {
+      neutral.add(key(t.at));
+      total += townIncome(t.population, g.incomeMedianPop) * 10;
     }
   }
-  return [...items.values()].reduce((s, v) => s + v, 0);
+  void neutral;
+  return total;
 }
 
 /** 補充される位置か(ctown上。jetはairport、shipはportのみ) */
@@ -200,7 +231,7 @@ function bestAttackScore(
 
 /** cunits の移動候補ヘックス(現在地・town上・punits射程内・基準近傍) */
 function destinationCandidates(
-  ctx: Ctx, deps: FormationDeps, u: Unit, base: Unit, punits: Unit[],
+  ctx: Ctx, deps: FormationDeps, u: Unit, base: Unit, punits: Unit[], screenUnits: Unit[] = [],
 ): Array<{ tile: Tile; cost: number }> {
   const { g } = ctx;
   const out = new Map<string, { tile: Tile; cost: number }>();
@@ -216,6 +247,21 @@ function destinationCandidates(
     let score = -distance(tile, base);
     const town = townAt(g, tile);
     if (town?.owner === ctx.side) score += 10;
+    score += TERRAINS[tile.terrain].defense * 3; // 防御効果の高い場所を優遇
+    if (deps.isIndirectUnit(g, u.kind)) {
+      // 敵戦車1ユニットで全滅する死地は候補から除外する
+      const lethal = punits.some((p) => g.defs[p.kind].category === 'tank'
+        && distance(p, tile) <= g.defs[p.kind].move + 1
+        && Math.max(...g.defs[p.kind].weapons.map((w) => w.power * (w.vs?.[g.defs[u.kind].category] ?? 0))) >= u.hp + g.defs[u.kind].defense);
+      if (lethal && town?.owner !== ctx.side) continue;
+      // スクリーン役の隣接1ヘックスを射程に収める前進候補を高く評価する
+      const maxRange = Math.max(...g.defs[u.kind].weapons.map((w) => w.range));
+      const minRange = Math.min(...g.defs[u.kind].weapons.map((w) => w.minRange ?? 1));
+      if (screenUnits.some((sc) => {
+        const d = distance(tile, sc);
+        return d >= minRange && d <= maxRange + 1;
+      })) score += 8;
+    }
     if (punits.some((p) => canEngageNextTurn(ctx, deps, u, p))) score += 2;
     if (deps.isIndirectUnit(g, u.kind)
       && punits.some((p) => distance(tile, p) >= 2 && distance(tile, p) <= Math.max(...g.defs[u.kind].weapons.map((w) => w.range)))) {
@@ -290,15 +336,25 @@ export function planFormation(
       && cunits.some((c) => canEngageNextTurn(ctx, deps, p, c)));
     if (punits0.length === 0) break;
 
-    // 4・5. amount(現在位置で算定)
-    const pamount = facilityAmount(ctx, punits0, 'foe');
-    const camount = facilityAmount(ctx, cunits, 'own');
+    // 役割分担: スクリーン役(category:tank・航空)と間接兵器だけ配置を決める。
+    // 艦船は対象外。その他は配置を決めないが反撃・被攻撃評価には含める
+    const isScreen = (c: Unit): boolean =>
+      g.defs[c.kind].category === 'tank' || g.defs[c.kind].domain === 'air';
+    const isIndirect = (c: Unit): boolean => deps.isIndirectUnit(g, c.kind);
+    const indirectUnits = cunits.filter(isIndirect);
+    const foeField = buildTownField(ctx, foe);
+    const ownField = buildTownField(ctx, side);
+    const pamount = gradientAmount(ctx, punits0, ownField);
+    const camount = gradientAmount(ctx, cunits, foeField);
 
     // 6・7・9. c移動パターン総当たり
-    const movable = cunits.filter((c) => !c.acted);
-    const candidates = movable.map((c) => destinationCandidates(ctx, deps, c, base!, punits0));
+    const movable = cunits.filter((c) => !c.acted && g.defs[c.kind].domain !== 'sea'
+      && (isScreen(c) || isIndirect(c)));
+    const candidates = movable.map((c) => destinationCandidates(ctx, deps, c, base!, punits0, cunits.filter(isScreen)));
     let bestScore = -Infinity;
     let bestMoves: Array<{ unit: Unit; tile: Tile; cost: number }> = [];
+    const tiedMoves: Array<Array<{ unit: Unit; tile: Tile; cost: number }>> = [];
+    let protectBaseline = Infinity;
     const areaDeadline = Math.min(overallDeadline, Date.now() + areaBudgetMs);
 
     const evaluatePattern = (moves: Array<{ unit: Unit; tile: Tile; cost: number }>): void => {
@@ -310,8 +366,8 @@ export function planFormation(
       const punits = foeCombat.filter((p) => !engagedRefs.has(p)
         && cunits.some((c) => canEngageNextTurn(ctx, deps, p, c)));
       // amount は最初の集合 punits0 で固定する(追加されたpは攻撃総当たりのみに使う)
-      const pamount1 = facilityAmount(ctx, punits0, 'foe');
-      const camount1 = facilityAmount(ctx, cunits, 'own');
+      const pamount1 = gradientAmount(ctx, punits0, ownField);
+      const camount1 = gradientAmount(ctx, cunits, foeField);
       const amountDiff = (camount - pamount) - (camount1 - pamount1);
       // pの攻撃総当たり(cost)。ctown上損失0
       const pScore = bestAttackScore(ctx, deps, punits, cunits, areaDeadline, true);
@@ -322,10 +378,19 @@ export function planFormation(
       // 9. cの反撃総当たり
       const cScore = bestAttackScore(ctx, deps, [...cunits, ...extra], punits, areaDeadline, false);
       const score = cScore - cost;
+      // 保護制約: 間接兵器(無ければ部隊全体)への敵攻撃スコアを stay より悪化させない
+      const protectTargets = indirectUnits.length > 0 ? indirectUnits : cunits;
+      const protectScore = bestAttackScore(ctx, deps, punits, protectTargets, areaDeadline, true);
       loadUnits(ctx, saved);
-      if (score > bestScore) {
+      if (protectBaseline === Infinity) protectBaseline = protectScore;
+      if (protectScore > protectBaseline + 1e-9) return;
+      if (score > bestScore + 1e-9) {
         bestScore = score;
         bestMoves = moves;
+        tiedMoves.length = 0;
+        tiedMoves.push(moves);
+      } else if (Math.abs(score - bestScore) <= 1e-9 && tiedMoves.length < 20) {
+        tiedMoves.push(moves);
       }
     };
 
@@ -351,7 +416,11 @@ export function planFormation(
         if (Date.now() > areaDeadline) return;
       }
     };
+    // stay パターンを最初に評価し、保護制約の基準にする
+    evaluatePattern(movable.map((unit) => ({ unit, tile: tileAt(g, unit)!, cost: 0 })));
     searchPattern(0, [], new Set());
+    // 同一スコアが複数あればターンごとに配置を変える(攪乱)
+    if (tiedMoves.length > 1) bestMoves = tiedMoves[g.turn % tiedMoves.length];
 
     // 採用パターンを実盤面へ適用する
     for (const m of bestMoves) {
