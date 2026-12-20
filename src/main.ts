@@ -16,7 +16,7 @@ import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, i
 import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
 import { showSettingsScreen } from './ui/settings';
 import { showMapList } from './ui/maplist';
-import { playAttackSfx, playCaptureSfx, playExplosionSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
+import { playAttackSfx, playCaptureSfx, playExplosionSfx, playCarrierSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
 import { bgmResume, bgmSetPhase, bgmSuspend } from './audio/bgm';
 
 // ---------- BGM の場面切り替え ----------
@@ -129,8 +129,8 @@ function refresh(): void {
     g.pendingMoveSfx = null;
   }
   if (g.pendingRunSfx) {
-    playRunSfx();
-    g.pendingRunSfx = false;
+    if (g.pendingRunSfx === 'carrier') playCarrierSfx(); else playRunSfx();
+    g.pendingRunSfx = null;
   }
   renderer.draw(g);
   hud.update(g);
@@ -1314,6 +1314,29 @@ const inputDeps: InputDeps = {
   refresh,
   onAttackRequest: onPlayerAttackRequest,
   // 降車候補が複数あるときの選択メニュー(移動と競合する場合は移動も選べる)
+  onSelectCarrierRequest: (carrier, cargo, screen) => {
+    const g = current();
+    const actions = cargo.map((c) => ({
+      label: `${g.defs[c.kind].name}(HP${c.hp})を選択`,
+      run: () => {
+        g.selected = c;
+        g.reach = reachable(g, c);
+        g.message = `${g.defs[c.kind].name}を選択。移動先をクリックすると発艦・降車します。`;
+        refresh();
+      },
+    }));
+    actions.push({
+      label: `${g.defs[carrier.kind].name}を選択`,
+      run: () => {
+        g.selected = carrier;
+        g.reach = carrier.moved ? null : reachable(g, carrier);
+        g.message = `${g.defs[carrier.kind].name}を選択。移動先か攻撃対象をクリック。`;
+        refresh();
+      },
+    });
+    hud.showContext(screen.x, screen.y, '', actions);
+    return true;
+  },
   onDisembarkRequest: (carrier, tile, candidates, canMoveHere, screen) => {
     const g = current();
     const actions = candidates.map((c) => {

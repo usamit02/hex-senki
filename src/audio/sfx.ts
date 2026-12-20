@@ -110,6 +110,13 @@ export function playRunSfx(): void {
   }
 }
 
+/** 艦載機の発艦・着艦: カタパルトの射出音とジェットエンジンの唸り */
+export function playCarrierSfx(): void {
+  noise({ dur: 0.9, type: 'bandpass', from: 400, to: 3200, gain: 0.22 });
+  tone({ dur: 0.9, type: 'sawtooth', from: 180, to: 720, gain: 0.05 });
+  noise({ dur: 0.25, type: 'highpass', from: 2500, gain: 0.12, delay: 0.05 });
+}
+
 /** 占領時の旗揚げファンファーレ(短い上昇アルペジオ) */
 export function playCaptureSfx(): void {
   const notes = [523, 659, 784, 1046];

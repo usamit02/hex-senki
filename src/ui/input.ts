@@ -18,11 +18,15 @@ export interface InputDeps {
     carrier: Unit, tile: Tile, candidates: Unit[], canMoveHere: boolean,
     screen: { x: number; y: number },
   ) => boolean;
+  /** 行動可能な搭載ユニットがいる輸送ユニット選択時の選択メニュー */
+  onSelectCarrierRequest?: (
+    carrier: Unit, cargo: Unit[], screen: { x: number; y: number },
+  ) => boolean;
 }
 
 /** 左クリックのゲーム操作(Phaser 側から呼ぶ) */
 export function handleHexClick(
-  { getGame, refresh, onAttackRequest, onDisembarkRequest }: InputDeps,
+  { getGame, refresh, onAttackRequest, onDisembarkRequest, onSelectCarrierRequest }: InputDeps,
   h: Cube,
   screen: { x: number; y: number } = { x: 0, y: 0 },
 ): void {
@@ -100,6 +104,15 @@ export function handleHexClick(
         && reachable(g, c).has(key(t)));
       if (launchable.length > 0 && onDisembarkRequest?.(sel, t, launchable, !!g.reach?.has(key(t)) && !sel.moved, screen)) return;
     }
+    if (!u && sel.carriedBy && g.reach?.has(key(t))) {
+      const carrier = sel.carriedBy;
+      if (disembarkUnit(g, carrier, t, sel)) {
+        if (distance(carrier, t) > 1) sel.moved = true;
+        g.reach = sel.moved ? null : reachable(g, sel);
+      }
+      refresh();
+      return;
+    }
     if (!u && g.reach?.has(key(t)) && !sel.moved) {
       moveUnit(g, sel, t, g.reach?.get(key(t)) ?? 0);
       g.reach = null;
@@ -131,6 +144,10 @@ export function handleHexClick(
   }
 
   // 搭載ユニットがいる輸送ユニットは、移動・行動済みでも降車のために選択できる
+  if (u && u.side === 'p' && !u.acted && cargoList(g, u).some((c) => disembarkActionable(g, u, c))) {
+    const cargo = cargoList(g, u).filter((c) => disembarkActionable(g, u, c));
+    if (onSelectCarrierRequest?.(u, cargo, screen)) return;
+  }
   if (u && u.side === 'p' && (!(u.moved && u.acted) || cargoList(g, u).length > 0)) {
     resupplyFromAdjacentSupply(g, u); // 移動前: 補給ユニットに隣接していれば残弾回復
     resupplyNeighborsOfSupply(g, u); // 自分が補給ユニットなら、隣接する全ての自軍ユニットへ補給する

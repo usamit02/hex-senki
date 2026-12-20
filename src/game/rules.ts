@@ -303,7 +303,7 @@ export function boardUnit(g: Game, inf: Unit, carrier: Unit, cost = 0): void {
   inf.moved = true;
   inf.acted = true;
   inf.from = null;
-  g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
+  g.pendingRunSfx = g.defs[inf.kind].domain === 'air' ? 'carrier' : 'run';
   g.message = `${g.defs[inf.kind].name}が${g.defs[carrier.kind].name}に搭乗しました。`;
 }
 
@@ -321,7 +321,7 @@ export function disembarkUnit(g: Game, carrier: Unit, t: Tile, target?: Unit): b
   cargo.moved = !actionable;
   cargo.acted = !actionable;
   cargo.from = null;
-  g.pendingRunSfx = true; // 駆け足の効果音(画面側が消費する)
+  g.pendingRunSfx = g.defs[cargo.kind].domain === 'air' ? 'carrier' : 'run';
   g.message = `${g.defs[cargo.kind].name}が${g.defs[carrier.kind].name}から降車しました${actionable ? '(行動できます)' : ''}。`;
   return true;
 }
