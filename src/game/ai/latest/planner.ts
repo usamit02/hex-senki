@@ -1990,7 +1990,13 @@ function airSubstituteFor(ctx: Ctx, kind: string): string | null {
   const ownedAirports = g.airports.filter((a) => a.owner === side).length;
   const cap = Math.floor(def.fuel / Math.max(1, def.move)) * ownedAirports;
   const have = liveUnits(g, side).filter((u) => u.kind === kind).length;
-  if (have < cap && g.gold[side] >= def.cost) return null;
+  // 空港ボトルネック: このターン生産できる空港ヘックスが無ければ代替する
+  const airportAvailable = g.airports.some((a) => {
+    if (a.owner !== side) return false;
+    const t = tileAt(g, a.at);
+    return !!t && canProduce(g, side, kind, t);
+  });
+  if (have < cap && g.gold[side] >= def.cost && airportAvailable) return null;
   // その種が最も得意な敵カテゴリを求める
   let bestCat: string | null = null;
   let bestOwn = -Infinity;
@@ -2449,6 +2455,15 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
         if (pass && !belowCap(p)) continue;
         if (g.defs[p.kind].cost > g.gold[side]) continue;
         if ((g.defs[p.kind].transport ?? 0) > 0 && g.defs[p.kind].domain !== 'sea' && transportTotal >= transportCap) continue;
+        // 編成制約: 航空戦闘ユニット+tank ＞ formationの被スクリーン役(間接兵器)
+        if (isIndirectUnit(g, p.kind)) {
+          const own = liveUnits(g, side).filter((u) => !u.carriedBy);
+          const screenCount = own.filter((u) =>
+            (g.defs[u.kind].domain === 'air' && isCombatKind(g, u.kind))
+            || g.defs[u.kind].category === 'tank').length;
+          const indirectCount = own.filter((u) => isIndirectUnit(g, u.kind)).length;
+          if (indirectCount + 1 > screenCount) continue;
+        }
         if (isSeaTransport(g, p.kind) && !seaTransportWanted(ctx, divisions, p.kind)) continue;
         if (isCarrier(g, p.kind) && !carrierWanted(ctx, divisions)) continue;
         if (triedKinds.has(p.kind)) continue;
