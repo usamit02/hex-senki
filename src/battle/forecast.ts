@@ -82,7 +82,7 @@ export function forecastBattle(g: Game, a: Unit, d: Unit): BattleForecast | null
   let counterWeapon: WeaponDef | null = null;
   let counterDamage = 0;
   if (defHpAfter > 0 && g.settings.counter) {
-    counterWeapon = pickWeapon(g, d, a);
+    counterWeapon = pickWeapon(g, d, a, undefined, true);
     if (counterWeapon) {
       const savedHp = d.hp;
       d.hp = defHpAfter;

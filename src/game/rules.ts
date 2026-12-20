@@ -42,24 +42,24 @@ export function weaponVs(w: WeaponDef, defenderCategory: string): number {
  * 武装選択: 全滅できる武装が複数あれば残弾数の多い方を選び、
  * 全滅できないときは一番ダメージを与えられる武装を選ぶ
  */
-function selectWeapon(g: Game, attacker: Unit, defender: Unit, candidates: WeaponDef[]): WeaponDef | null {
+function selectWeapon(g: Game, attacker: Unit, defender: Unit, candidates: WeaponDef[], counter = false): WeaponDef | null {
   if (candidates.length === 0) return null;
-  const lethal = candidates.filter((w) => calcDamage(g, attacker, defender, w) >= defender.hp);
+  const lethal = candidates.filter((w) => calcDamage(g, attacker, defender, w, counter) >= defender.hp);
   if (lethal.length > 0) {
     const ammoLeft = (w: WeaponDef): number => (w.ammo < 0 ? Infinity : (attacker.ammo[w.name] ?? 0));
     return lethal.reduce((a, b) => (ammoLeft(b) > ammoLeft(a) ? b : a));
   }
-  return candidates.reduce((a, b) => (calcDamage(g, attacker, defender, b) > calcDamage(g, attacker, defender, a) ? b : a));
+  return candidates.reduce((a, b) => (calcDamage(g, attacker, defender, b, counter) > calcDamage(g, attacker, defender, a, counter) ? b : a));
 }
 
-export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride?: number): WeaponDef | null {
+export function pickWeapon(g: Game, attacker: Unit, defender: Unit, distOverride?: number, counter = false): WeaponDef | null {
   const dist = distOverride ?? distance(attacker, defender);
   const dCat = g.defs[defender.kind].category;
   const candidates = g.defs[attacker.kind].weapons.filter((w) =>
     dist >= w.minRange && dist <= w.range
     && weaponVs(w, dCat) > 0
     && !(g.settings.supply && w.ammo >= 0 && (attacker.ammo[w.name] ?? 0) <= 0));
-  return selectWeapon(g, attacker, defender, candidates);
+  return selectWeapon(g, attacker, defender, candidates, counter);
 }
 
 /**
@@ -493,7 +493,7 @@ export function attack(g: Game, a: Unit, d: Unit): void {
   } else {
     damageCargoProportional(g, d, dmg); // 搭載中ユニットも同率でHPが減る
     if (g.settings.counter) {
-      const cw = pickWeapon(g, d, a);
+      const cw = pickWeapon(g, d, a, undefined, true);
       if (cw) {
         if (g.settings.supply && cw.ammo >= 0) d.ammo[cw.name] = (d.ammo[cw.name] ?? cw.ammo) - 1;
         const counter = calcDamage(g, d, a, cw, true);
