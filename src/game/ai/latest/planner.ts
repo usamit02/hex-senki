@@ -2068,6 +2068,214 @@ function supplyCoveredDivisions(ctx: Ctx): Set<Division> {
 }
 
 // ---------- 生産 ----------
+
+// ---------- 艦船(ship)の行動(2026-12-20 本人決定) ----------
+/** 輸送艦・フェリー: 車両枠を持つ海上輸送。フェリーは港のみ乗降 */
+const isSeaTransport = (g: Game, kind: string): boolean =>
+  g.defs[kind].domain === 'sea' && (g.defs[kind].transports?.categories.includes('tank') ?? false);
+const isCarrier = (g: Game, kind: string): boolean =>
+  g.defs[kind].domain === 'sea' && !!g.defs[kind].transportRefill;
+const isCombatShip = (g: Game, kind: string): boolean =>
+  g.defs[kind].domain === 'sea' && !isSeaTransport(g, kind) && !isCarrier(g, kind)
+  && g.defs[kind].weapons.length > 0;
+
+/** 地形コストのダイクストラで到達ターン数を求める(ユニットは無視) */
+function pathTurns(g: Game, from: Cube, to: Cube, move: number, sea: boolean): number {
+  const dist = new Map<string, number>([[key(from), 0]]);
+  const open: Array<{ at: Cube; cost: number }> = [{ at: from, cost: 0 }];
+  while (open.length) {
+    open.sort((a, b) => a.cost - b.cost);
+    const cur = open.shift()!;
+    if (equals(cur.at, to)) return Math.ceil(cur.cost / Math.max(1, move));
+    if (cur.cost > (dist.get(key(cur.at)) ?? Infinity)) continue;
+    for (const n of neighbors(cur.at)) {
+      const t = tileAt(g, n);
+      if (!t) continue;
+      const step = sea
+        ? (t.terrain === 'water' || t.port ? 1 : Infinity)
+        : (t.facility || t.hasRoad ? 1 : TERRAINS[t.terrain].moveCost);
+      if (!Number.isFinite(step)) continue;
+      const nc = cur.cost + step;
+      if (nc < (dist.get(key(n)) ?? Infinity)) {
+        dist.set(key(n), nc);
+        open.push({ at: n, cost: nc });
+      }
+    }
+  }
+  return Infinity;
+}
+
+/** 最も近い水ヘックス */
+function nearestWater(g: Game, at: Cube): Tile | null {
+  let best: Tile | null = null;
+  let bd = Infinity;
+  for (const t of g.tiles.values()) {
+    if (t.terrain !== 'water' && !t.port) continue;
+    const d = distance(at, t);
+    if (d < bd) { bd = d; best = t; }
+  }
+  return best;
+}
+
+/**
+ * 海路輸送で占領目標への到達が何ターン早まるか。
+ * 陸路ターン数 − (乗船地までの陸路 + 海路 + 降車後陸路 + 乗降1ターン)
+ */
+function seaTransportSaving(
+  g: Game, ground: Unit, objectiveAt: Cube, shipMove: number, ferry: boolean,
+): number {
+  const gd = g.defs[ground.kind];
+  const land = pathTurns(g, ground, objectiveAt, gd.move, false);
+  if (!Number.isFinite(land)) return Infinity;
+  if (ferry) {
+    // フェリーは2つの港を経由できる場合のみ
+    let best = Infinity;
+    for (const p1 of g.ports) {
+      for (const p2 of g.ports) {
+        if (p1 === p2) continue;
+        const total = pathTurns(g, ground, p1.at, gd.move, false)
+          + pathTurns(g, p1.at, p2.at, shipMove, true)
+          + pathTurns(g, p2.at, objectiveAt, gd.move, false) + 1;
+        best = Math.min(best, total);
+      }
+    }
+    return land - best;
+  }
+  const w1 = nearestWater(g, ground);
+  const w2 = nearestWater(g, objectiveAt);
+  if (!w1 || !w2) return -Infinity;
+  const sea = pathTurns(g, ground, w1, gd.move, false)
+    + pathTurns(g, w1, w2, shipMove, true)
+    + pathTurns(g, w2, objectiveAt, gd.move, false) + 1;
+  return land - sea;
+}
+
+/** 輸送艦・フェリーの生産条件: 占領目標の地上戦闘生産要求があり、海路で2ターン以上短縮 */
+function seaTransportWanted(ctx: Ctx, divisions: Division[], kind: string): boolean {
+  const { g } = ctx;
+  const ferry = !!g.defs[kind].transportPortOnly;
+  for (const d of divisions) {
+    if (d.objective.kind !== 'capture') continue;
+    const groundDemand = d.deficits.some((k) => g.defs[k].domain === 'ground' && isCombatKind(g, k));
+    const groundUnits = d.units.filter((u) => g.defs[u.kind].domain === 'ground' && isCombatKind(g, u.kind));
+    if (!groundDemand && groundUnits.length === 0) continue;
+    for (const u of groundUnits) {
+      if (seaTransportSaving(g, u, d.objective.at, g.defs[kind].move, ferry) >= 2) return true;
+    }
+    if (groundDemand) {
+      // 生産要求の地上戦闘ユニットは首都近傍から出る前提で短縮を見積もる
+      const cap = capitalOf(g, ctx.side);
+      if (cap) {
+        const dummy = { x: cap.x, y: cap.y, z: cap.z } as Unit;
+        const move = Math.max(...d.deficits.filter((k) => g.defs[k].domain === 'ground')
+          .map((k) => g.defs[k].move), 1);
+        const land = pathTurns(g, cap, d.objective.at, move, false);
+        const w1 = nearestWater(g, cap);
+        const w2 = nearestWater(g, d.objective.at);
+        if (w1 && w2 && Number.isFinite(land)) {
+          const sea = pathTurns(g, w1, w2, g.defs[kind].move, true) + 1;
+          if (land - sea >= 2) return true;
+        }
+        void dummy;
+      }
+    }
+  }
+  return false;
+}
+
+/** 空母の生産条件 */
+function carrierWanted(ctx: Ctx, divisions: Division[]): boolean {
+  const { g, side } = ctx;
+  for (const d of divisions) {
+    if (d.objective.kind !== 'capture') continue;
+    const jets = d.units.filter((u) => g.defs[u.kind].airportOnly);
+    if (jets.length === 0) continue;
+    const jetMove = Math.max(...jets.map((u) => g.defs[u.kind].move));
+    const range = jetMove * 2;
+    const waterNear = [...g.tiles.values()].some((t) =>
+      (t.terrain === 'water' || t.port) && distance(t, d.objective.at) <= range);
+    if (!waterNear) continue;
+    const airportsNear = g.airports.filter((a) => a.owner === side
+      && distance(a.at, d.objective.at) <= range).length;
+    if (airportsNear === 0) return true;
+    const jetDef = g.defs[jets[0].kind];
+    const capPerAirport = Math.floor(jetDef.fuel / Math.max(1, jetDef.move));
+    if (jets.length > capPerAirport * airportsNear) return true;
+  }
+  return false;
+}
+
+/** 艦船の行動。true を返したら通常の戦闘ユニット処理はしない */
+function actShipUnit(ctx: Ctx, u: Unit, div: Division | null, divisions: Division[]): boolean {
+  const { g, side } = ctx;
+  if (g.defs[u.kind].domain !== 'sea' || u.acted || u.carriedBy) return false;
+  const personality = div?.personality ?? ctx.commander;
+  const confirm = (): void => {
+    if (!u.acted) { ctx.actions.push({ type: 'confirm', unit: idxOf(g, u) }); confirmUnit(g, u); }
+  };
+  if (isSeaTransport(g, u.kind)) {
+    const ferry = !!g.defs[u.kind].transportPortOnly;
+    // 占領目標と、その師団の地上戦闘ユニットの間に水ヘックスがあり、
+    // 輸送で2ターン以上早まる場合、その地上戦闘ユニットへ向かう
+    for (const d of divisions) {
+      if (d.objective.kind !== 'capture') continue;
+      for (const ground of d.units) {
+        if (g.defs[ground.kind].domain !== 'ground' || !isCombatKind(g, ground.kind)) continue;
+        if (seaTransportSaving(g, ground, d.objective.at, g.defs[u.kind].move, ferry) < 2) continue;
+        if (ferry) {
+          // 2つの港を経由できる場合のみ、地上戦闘ユニットに近い港へ移動する
+          const ports = [...g.ports].sort((a, b) => distance(a.at, ground) - distance(b.at, ground));
+          if (ports.length < 2) continue;
+          moveTowardPoint(ctx, u, ports[0].at, personality, true);
+        } else {
+          moveTowardPoint(ctx, u, ground, personality, true);
+        }
+        confirm();
+        return true;
+      }
+    }
+    confirm();
+    return true;
+  }
+  if (isCarrier(g, u.kind)) {
+    // 占領目標へ移動する(到達可能な水ヘックスへ)
+    const target = div?.objective.kind === 'capture' ? div.objective
+      : divisions.find((d) => d.objective.kind === 'capture')?.objective;
+    if (target) moveTowardPoint(ctx, u, target.at, personality, true);
+    confirm();
+    return true;
+  }
+  if (isCombatShip(g, u.kind)) {
+    // 第1目的: 輸送艦・フェリー・空母の護衛(対空・対艦射程でカバー)
+    const escortTargets = liveUnits(g, side).filter((f) => f !== u && !f.carriedBy
+      && (isSeaTransport(g, f.kind) || isCarrier(g, f.kind)));
+    const coverRange = Math.max(...g.defs[u.kind].weapons
+      .filter((w) => (w.vs?.jet ?? 0) > 0 || (w.vs?.ship ?? 0) > 0 || (w.vs?.sub ?? 0) > 0)
+      .map((w) => w.range), 1);
+    if (escortTargets.length > 0) {
+      const target = escortTargets.sort((a, b) => distance(a, u) - distance(b, u))[0];
+      if (distance(u, target) > coverRange) moveTowardPoint(ctx, u, target, personality, true);
+      confirm();
+      return true;
+    }
+    // 護衛対象が無いとき: 師団目標townを対空射程内にできる場合、対空ユニットとして参加
+    const aaRange = Math.max(...g.defs[u.kind].weapons
+      .filter((w) => (w.vs?.jet ?? 0) > 0).map((w) => w.range), 0);
+    const objective = div?.objective ?? divisions[0]?.objective;
+    if (objective && aaRange > 0) {
+      const water = nearestWater(g, objective.at);
+      if (water && distance(water, objective.at) <= aaRange) {
+        if (distance(u, objective.at) > aaRange) moveTowardPoint(ctx, u, water, personality, true);
+        confirm();
+        return true;
+      }
+    }
+    confirm();
+    return true;
+  }
+  return false;
+}
+
 function planProduction(ctx: Ctx, divisions: Division[]): void {
   const { g, side } = ctx;
   if (ctx.delegated) return; // 生産は委任できない
@@ -2241,6 +2449,8 @@ function planProduction(ctx: Ctx, divisions: Division[]): void {
         if (pass && !belowCap(p)) continue;
         if (g.defs[p.kind].cost > g.gold[side]) continue;
         if ((g.defs[p.kind].transport ?? 0) > 0 && g.defs[p.kind].domain !== 'sea' && transportTotal >= transportCap) continue;
+        if (isSeaTransport(g, p.kind) && !seaTransportWanted(ctx, divisions, p.kind)) continue;
+        if (isCarrier(g, p.kind) && !carrierWanted(ctx, divisions)) continue;
         if (triedKinds.has(p.kind)) continue;
         triedKinds.add(p.kind);
         // 生産ヘックス: 対象師団の目標(なければ首都)に最も近い生産可能ヘックス
@@ -2418,8 +2628,16 @@ function runAttempt(g: Game, side: Side, opts: PlanOptions, commander: Personali
     if ('occupation' in item) { actOccupation(ctx); flush(); continue; }
     const { u, div } = item;
     if (u.hp <= 0 || u.acted || u.carriedBy || formationHandled.has(u)) continue;
-    if (g.defs[u.kind].isSupply) actSupplyUnit(ctx, u, div);
+    if (g.defs[u.kind].domain === 'sea' && actShipUnit(ctx, u, div, divisions)) { /* 艦船専用 */ }
+    else if (g.defs[u.kind].isSupply) actSupplyUnit(ctx, u, div);
     else actCombatUnit(ctx, u, div);
+    flush();
+  }
+
+  // 師団に属していない艦船(フェリー等)も行動させる
+  for (const u of liveUnits(g, side)) {
+    if (g.defs[u.kind].domain !== 'sea' || u.acted || u.carriedBy || formationHandled.has(u)) continue;
+    actShipUnit(ctx, u, null, divisions);
     flush();
   }
 
