@@ -180,9 +180,13 @@ export function buildBattleParams(
     },
     def: {
       type: sideType(g, d), model: defModel, name: g.defs[d.kind].name,
+      // 反撃が無い場合は防御側自身の武装で照準姿勢を決める
+      // (攻撃側の間接射撃を流用すると戦車の砲身まで上を向いてしまう)
       weapon: f.counterWeapon
         ? battleWeaponOf(g, d, f.counterWeapon)
-        : battleWeaponOf(g, a, f.weapon),
+        : g.defs[d.kind].weapons[0]
+          ? battleWeaponOf(g, d, g.defs[d.kind].weapons[0])
+          : 'cannon',
       count: Math.max(1, Math.min(10, d.hp)), side: d.side,
     },
     kills: Math.max(0, Math.min(d.hp, f.damage)),
