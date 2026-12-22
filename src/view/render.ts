@@ -4,6 +4,7 @@ import { inRange } from '../game/rules';
 import { producibleHexKeys, townAt, unitAt } from '../game/state';
 import { getTheme } from '../game/themes';
 import type { Cube, Game, Tile, Unit } from '../game/types';
+import { MAPTEX_DATA } from './maptexData';
 
 /**
  * 要件2: 描画は Phaser(メインスレッド)にアップグレード。
@@ -84,7 +85,6 @@ export interface Renderer {
   worldSize(): { x: number; y: number; w: number; h: number };
 }
 
-const RIVER_COLOR = 0x5b8fd6;
 const NEUTRAL = 0x8a8a8a;
 
 const hexToInt = (css: string): number => parseInt(css.slice(1), 16);
@@ -172,6 +172,9 @@ class BoardScene extends Phaser.Scene {
   /** 攻撃対象のガンサイト(DOM層。3Dモデルより手前に出す) */
   private sightEls = new Map<Unit, HTMLDivElement>();
   private gTowns!: Phaser.GameObjects.Graphics;
+  /** 写実寄りの市・町・村アイコン画像の層(所有リングの上、ラベルの下) */
+  private townIconLayer!: Phaser.GameObjects.Container;
+  private townIconSig = '';
   private townLabels: Phaser.GameObjects.Text[] = [];
   private unitLayer!: Phaser.GameObjects.Container;
   private glyphLayer!: Phaser.GameObjects.Container;
@@ -544,6 +547,14 @@ class BoardScene extends Phaser.Scene {
     this.game.events.once('postrender', () => boardBridge.cb?.onBoardReady?.());
   }
 
+  preload(): void {
+    // 写実寄りマップ素材(地形タイル5種×4バリエーション、市・町・村アイコン)。
+    // base64 埋め込み(maptexData.ts)からテクスチャ化する。デコード完了は create 側で待つ
+    for (const [keyName, dataUri] of Object.entries(MAPTEX_DATA)) {
+      if (!this.textures.exists(keyName)) this.textures.addBase64(keyName, dataUri);
+    }
+  }
+
   create(): void {
     this.gameRef = boardBridge.game;
     this.cb = boardBridge.cb;
@@ -560,6 +571,22 @@ class BoardScene extends Phaser.Scene {
     this.gLines = this.add.graphics().setDepth(2);
     this.glyphLayer = this.add.container(0, 0).setDepth(2);
     this.gTowns = this.add.graphics().setDepth(3);
+    this.townIconLayer = this.add.container(0, 0).setDepth(3.2);
+    this.townIconSig = '';
+    // 写実素材のデコードが終わったら盤面を作り直す(それまでは従来タイル/アイコンで表示)
+    const maptexKeys = Object.keys(MAPTEX_DATA);
+    if (!maptexKeys.every((k) => this.textures.exists(k))) {
+      const onAdd = (keyName: string): void => {
+        if (!keyName.startsWith('maptex_')) return;
+        if (maptexKeys.every((k) => this.textures.exists(k))) {
+          this.textures.off('addtexture', onAdd);
+          this.builtFor = null;
+          this.townIconSig = '';
+          this.refresh();
+        }
+      };
+      this.textures.on('addtexture', onAdd);
+    }
     this.gHighlight = this.add.graphics().setDepth(4);
     this.gPulse = this.add.graphics().setDepth(4);
     this.unitLayer = this.add.container(0, 0).setDepth(5);
@@ -836,7 +863,18 @@ class BoardScene extends Phaser.Scene {
     for (const t of g.tiles.values()) {
       if (t.terrain === 'fill') continue; // fill は表示しない
       const { x, y } = toPixel(t, size);
-      this.tileLayer.add(this.add.image(x, y, `tile_${g.settings.theme}_${t.terrain}`));
+      // 現代戦テーマは写実寄りタイル素材(地形ごとに4バリエーション+左右反転で繰り返し感を消す)。
+      // 素材が読めていない場合と他テーマは従来の手続き生成タイルにフォールバックする
+      const hash = ((t.col * 73856093) ^ (t.row * 19349663)) >>> 0;
+      const texKey = `maptex_tile_${t.terrain}_${hash % 4}`;
+      if (g.settings.theme === 'modern' && this.textures.exists(texKey)) {
+        const img = this.add.image(x, y, texKey);
+        img.setDisplaySize(size * 2, size * Math.sqrt(3));
+        if ((hash >> 3) % 2 === 0) img.setFlipX(true);
+        this.tileLayer.add(img);
+      } else {
+        this.tileLayer.add(this.add.image(x, y, `tile_${g.settings.theme}_${t.terrain}`));
+      }
     }
     // 拠点の所有リング(タイルの上に細く描く)
     const gt = this.gTerrain;
@@ -855,27 +893,6 @@ class BoardScene extends Phaser.Scene {
     gl.clear();
     const townHexIds = new Set(g.towns.map((t) => t.hexId));
     const tileByKey = (c: Cube): Tile | undefined => g.tiles.get(key(c));
-    const drawLine = (tiles: Cube[], color: number, width: number, kind: 'road' | 'river') => {
-      const centers = tiles.map((t) => toPixel(t, size));
-      for (let i = 0; i < tiles.length; i++) {
-        const tile = tileByKey(tiles[i]);
-        if (!tile) continue;
-        // 編集アプリのルール: 河川は水・沼ヘックス内に描かない。道路・河川とも都市ヘックス内に描かない(隣接は辺の中点まで)
-        const suppressed =
-          townHexIds.has(tile.id) ||
-          (kind === 'river' && (tile.terrain === 'water' || tile.terrain === 'marsh'));
-        if (suppressed) continue;
-        gl.lineStyle(width, color, 0.9);
-        if (i > 0) {
-          const mid = { x: (centers[i - 1].x + centers[i].x) / 2, y: (centers[i - 1].y + centers[i].y) / 2 };
-          gl.beginPath(); gl.moveTo(mid.x, mid.y); gl.lineTo(centers[i].x, centers[i].y); gl.strokePath();
-        }
-        if (i < tiles.length - 1) {
-          const mid = { x: (centers[i].x + centers[i + 1].x) / 2, y: (centers[i].y + centers[i + 1].y) / 2 };
-          gl.beginPath(); gl.moveTo(centers[i].x, centers[i].y); gl.lineTo(mid.x, mid.y); gl.strokePath();
-        }
-      }
-    };
     // --- 道路: 灰色の路面(濃い路肩+路面)に中央の白破線、角は二次ベジェで滑らかに ---
     type Pt = { x: number; y: number };
     const midPt = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -957,15 +974,51 @@ class BoardScene extends Phaser.Scene {
       if (run.length >= 2) runs.push(run);
       for (const pts of runs) {
         const curve = smoothLine(pts);
-        gl.lineStyle(size * (national ? 0.42 : 0.36), 0x494f57, 0.95);
+        gl.lineStyle(size * (national ? 0.5 : 0.44), 0x605848, 0.75); // 土の路肩
         strokePts(curve);
-        gl.lineStyle(size * (national ? 0.34 : 0.28), 0x828a91, 1);
+        gl.lineStyle(size * (national ? 0.38 : 0.32), 0x4a4c50, 1); // アスファルト
         strokePts(curve);
-        gl.lineStyle(size * 0.05, 0xffffff, 0.92);
+        gl.lineStyle(size * (national ? 0.26 : 0.2), 0x55575c, 0.5); // 路面の明るさのばらつき
+        strokePts(curve);
+        gl.lineStyle(size * 0.045, 0xf0f0eb, 0.8); // すり減った中央破線
         strokeDashes(curve, size * 0.3, size * 0.24);
       }
     };
-    for (const r of g.rivers) drawLine(r.tiles, RIVER_COLOR, size * 0.2, 'river');
+    // 河川: 湿った岸辺+水面+内側の明るさ+流れのハイライトを重ねて写実寄りにする
+    const drawRiver = (tiles: Cube[]): void => {
+      const centers = tiles.map((t) => toPixel(t, size));
+      const runs: Pt[][] = [];
+      let run: Pt[] = [];
+      const pushPt = (p: Pt): void => {
+        const last = run[run.length - 1];
+        if (!last || Math.abs(last.x - p.x) > 0.01 || Math.abs(last.y - p.y) > 0.01) run.push(p);
+      };
+      for (let i = 0; i < tiles.length; i++) {
+        const tile = tileByKey(tiles[i]);
+        // 編集アプリのルール: 河川は水・沼・都市ヘックス内に描かない(隣接は辺の中点まで)
+        if (!tile || townHexIds.has(tile.id) || tile.terrain === 'water' || tile.terrain === 'marsh') {
+          if (run.length >= 2) runs.push(run);
+          run = [];
+          continue;
+        }
+        pushPt(i > 0 ? midPt(centers[i - 1], centers[i]) : centers[i]);
+        pushPt(centers[i]);
+        pushPt(i < tiles.length - 1 ? midPt(centers[i], centers[i + 1]) : centers[i]);
+      }
+      if (run.length >= 2) runs.push(run);
+      for (const pts of runs) {
+        const curve = smoothLine(pts);
+        gl.lineStyle(size * 0.44, 0x3a402a, 0.55); // 湿った岸辺
+        strokePts(curve);
+        gl.lineStyle(size * 0.32, 0x2e6da8, 0.95); // 水面
+        strokePts(curve);
+        gl.lineStyle(size * 0.18, 0x4d94c4, 0.55); // 内側の明るさ
+        strokePts(curve);
+        gl.lineStyle(2, 0xffffff, 0.18); // 流れのハイライト(少しずらす)
+        strokePts(curve.map((p) => ({ x: p.x - 2, y: p.y - 1.5 })));
+      }
+    };
+    for (const r of g.rivers) drawRiver(r.tiles);
     // 橋の表示は廃止(2026-12-01 本人の指示)。道路は河川の上をそのまま通る
     for (const r of g.roads) drawRoad(r.tiles, r.name.includes('国道'));
 
@@ -977,7 +1030,7 @@ class BoardScene extends Phaser.Scene {
       const label = this.add.text(x, y + size * 0.48, town.capital ? `★${town.name}` : town.name, {
         fontSize: '11px', color: '#ffffff',
         backgroundColor: 'rgba(20,26,34,0.55)', padding: { x: 3, y: 1 },
-      }).setOrigin(0.5, 0).setDepth(3);
+      }).setOrigin(0.5, 0).setDepth(3.3);
       this.townLabels.push(label);
     }
     for (const airport of g.airports) {
@@ -985,7 +1038,7 @@ class BoardScene extends Phaser.Scene {
       const label = this.add.text(x, y + size * 0.48, airport.name, {
         fontSize: '11px', color: '#bfe9ff',
         backgroundColor: 'rgba(20,26,34,0.55)', padding: { x: 3, y: 1 },
-      }).setOrigin(0.5, 0).setDepth(3);
+      }).setOrigin(0.5, 0).setDepth(3.3);
       this.townLabels.push(label);
     }
     for (const port of g.ports) {
@@ -993,7 +1046,7 @@ class BoardScene extends Phaser.Scene {
       const label = this.add.text(x, y + size * 0.48, port.name, {
         fontSize: '11px', color: '#7fe0c3',
         backgroundColor: 'rgba(20,26,34,0.55)', padding: { x: 3, y: 1 },
-      }).setOrigin(0.5, 0).setDepth(3);
+      }).setOrigin(0.5, 0).setDepth(3.3);
       this.townLabels.push(label);
     }
     this.labelsVisible = this.cameras.main.zoom >= 0.55;
@@ -1016,7 +1069,7 @@ class BoardScene extends Phaser.Scene {
       if (town.capital) {
         const pts: Array<{ x: number; y: number }> = [];
         for (let i = 0; i < 10; i++) {
-          const r = i % 2 === 0 ? S * 0.68 : S * 0.36;
+          const r = i % 2 === 0 ? S * 0.95 : S * 0.5;
           const a = -Math.PI / 2 + (i * Math.PI) / 5;
           pts.push({ x: x + r * Math.cos(a), y: y + r * Math.sin(a) });
         }
@@ -1024,9 +1077,18 @@ class BoardScene extends Phaser.Scene {
         gtw.fillPoints(pts, true);
       } else {
         gtw.lineStyle(4, ring, 1);
-        gtw.strokeCircle(x, y, S * 0.5);
+        gtw.strokeCircle(x, y, S * 0.62);
       }
-      // 人口でアイコンを描き分ける: 10万人以上=city(高層ビル群)、1万人以上=town(中層ビル)、それ以下=village(家)
+      // アイコンの影(写実アイコン・従来アイコン共通)
+      gtw.fillStyle(0x000000, 0.28);
+      gtw.fillEllipse(x, y + size * 0.42, size * 1.44, size * 0.32);
+      // 人口でアイコンを描き分ける: 10万人以上=city(高層ビル群)、1万人以上=town(中層ビル)、それ以下=village(家)。
+      // 現代戦テーマは写実寄りの建物群アイコン画像を使う(市のビルはヘックスからはみ出すため0.8倍)。
+      // 画像が読めていない場合と他テーマは従来の図形アイコンにフォールバックする
+      const kind = town.population >= 100000 ? 'city' : town.population >= 10000 ? 'town' : 'village';
+      if (g.settings.theme === 'modern' && this.textures.exists(`maptex_town_${kind}`)) {
+        continue; // 画像は下の townIconLayer 構築でまとめて置く
+      }
       if (town.population >= 100000) {
         gtw.fillStyle(0x2f3b4c, 1);
         gtw.fillRect(x - S * 0.36, y - S * 0.02, S * 0.2, S * 0.32);
@@ -1058,6 +1120,29 @@ class BoardScene extends Phaser.Scene {
         gtw.fillRect(x + V * 0.07, vy + V * 0.1, V * 0.17, V * 0.18);
         gtw.fillStyle(0x6b4a2f, 1);
         gtw.fillRect(x - V * 0.2, vy + V * 0.1, V * 0.06, V * 0.12);
+      }
+    }
+    // 写実アイコン画像の層: 占領状態などが変わった時だけ作り直す
+    if (this.townIconLayer) {
+      const sig = g.settings.theme + '|' + g.towns.map((t) => `${t.hexId}:${t.owner}:${t.capital ? 1 : 0}:${t.population}`).join(',');
+      if (sig !== this.townIconSig) {
+        this.townIconSig = sig;
+        this.townIconLayer.removeAll(true);
+        if (g.settings.theme === 'modern') {
+          for (const town of g.towns) {
+            const kind = town.population >= 100000 ? 'city' : town.population >= 10000 ? 'town' : 'village';
+            const keyName = `maptex_town_${kind}`;
+            if (!this.textures.exists(keyName)) continue;
+            const { x, y } = toPixel(town.at, size);
+            // 表示幅と縦位置は試作画像の比率(市のビルだけ0.8倍)
+            const spec = kind === 'city' ? { w: size * 1.22, dy: -size * 0.15 }
+              : kind === 'town' ? { w: size * 1.57, dy: size * 0.06 }
+              : { w: size * 1.73, dy: size * 0.17 };
+            const img = this.add.image(x, y + spec.dy, keyName);
+            img.setDisplaySize(spec.w, spec.w);
+            this.townIconLayer.add(img);
+          }
+        }
       }
     }
     // 空港: 滑走路+管制塔のアイコンと所有リング(towns と同じ流儀)
