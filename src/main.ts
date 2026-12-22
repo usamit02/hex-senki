@@ -13,7 +13,7 @@ import { divisionHexLabels, divisionLabel, isLocalDebug, renderDivisionDebugTabl
 import { UnitModelLayer } from './view/render3d';
 import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
-import { airportAt, capitalOf, createGame, income, resupplyOnOwnedTowns, tileAt, townAt, unitAt } from './game/state';
+import { airportAt, capitalOf, createGame, income, resupplyOnOwnedTowns, spawn, tileAt, townAt, unitAt } from './game/state';
 import { settleAirUnitsAtTurnStart } from './game/rules';
 import { createTutorialPanel, TUTORIAL_LAYOUT, tutorialMap, tutorialSteps, type TutorialStep } from './ui/tutorial';
 import { showSettingsScreen } from './ui/settings';
@@ -188,6 +188,28 @@ const tutorialPanel = createTutorialPanel({
 function showTutorialStep(): void {
   const step = tutorialStepList[tutorialStepIndex];
   if (!step) { tutorialPanel.hide(); return; }
+  if (step.ensureEnemyJet && game
+    && !game.units.some((u) => u.side === 'e' && u.kind === 'air_jet' && u.hp > 0)) {
+    // 敵戦闘機が居なければ、対空ミサイルの射程内(3ヘックス先)に出現させる
+    const sam = game.units.find((u) => u.side === 'p' && u.kind === 'ground_sam' && u.hp > 0);
+    const base = sam ? tileAt(game, sam) : undefined;
+    if (base) {
+      for (const [dc, dr] of [[3, 0], [0, -3], [2, -2], [-3, 0], [0, 3]] as const) {
+        const t = tileAt(game, fromOffset(base.col + dc, base.row + dr));
+        if (t && !unitAt(game, t) && spawn(game, 'e', 'air_jet', t)) break;
+      }
+    }
+  }
+  if (step.focusHex && game) {
+    const t = tileAt(game, fromOffset(...step.focusHex));
+    if (t) {
+      game.selectedHex = t;
+      game.selected = unitAt(game, t) ?? null;
+      game.reach = null;
+      renderer.centerOnTile(t);
+      refresh();
+    }
+  }
   if (step.focusKind && game) {
     const u = game.units.find((x) => x.side === 'p' && x.kind === step.focusKind && x.hp > 0 && !x.carriedBy);
     if (u) {
@@ -272,6 +294,28 @@ function checkTutorialStep(): void {
     && inf.x === town.at.x && inf.y === town.at.y && inf.z === town.at.z) {
     tutorialEndTurn();
     return;
+  }
+  // 対空ミサイル生産ステップで別のユニットを作ったら、ツッコミを入れて生産を取り消す
+  if (step.focusHex === TUTORIAL_LAYOUT.pCapital && !tutorialRecovering) {
+    const wrong = game.units.find(
+      (u) => u.side === 'p' && u.hp > 0
+        && !['air_jet', 'ground_tank', 'ground_sam'].includes(u.kind),
+    );
+    if (wrong) {
+      tutorialRecovering = true;
+      const line = `あれ、それ${game.defs[wrong.kind].name}だよ! ここでは対空ミサイルを作ってほしいんだ。生産は取り消しておくね。`;
+      tutorialPanel.show(line, false);
+      if (game.settings.voice) speak(line, 23, 'ally', 'objective', speechPhase);
+      game.gold.p += game.defs[wrong.kind].cost;
+      game.units.splice(game.units.indexOf(wrong), 1);
+      renderer.draw(game);
+      hud.update(game);
+      window.setTimeout(() => {
+        tutorialRecovering = false;
+        if (tutorialActive) showTutorialStep();
+      }, 3000);
+      return;
+    }
   }
   if (step.done(game)) { advanceTutorialStep(); return; }
   // 目的を果たせず対象ユニットを行動済みにしてしまったら、ツッコミを入れて

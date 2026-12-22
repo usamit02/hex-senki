@@ -1,6 +1,6 @@
 import type { Game, MapData, Tile, Unit } from '../game/types';
 import { tileAt, unitAt } from '../game/state';
-import { attack, boardUnit, confirmUnit, disembarkUnit, moveUnit, produce } from '../game/rules';
+import { boardUnit, confirmUnit, disembarkUnit, moveUnit, produce } from '../game/rules';
 import { fromOffset } from '../game/hex';
 
 /**
@@ -73,6 +73,10 @@ export interface TutorialStep {
   done?: (g: Game) => boolean;
   /** 表示時に選択してカーソル(カメラ)を合わせる味方ユニット種別 */
   focusKind?: string;
+  /** 表示時に選択してカーソル(カメラ)を合わせるヘックス(col,row) */
+  focusHex?: readonly [number, number];
+  /** 対空ミサイル攻撃ステップ用: 敵戦闘機が居なければ射程内に出現させる */
+  ensureEnemyJet?: boolean;
   /** この種別のユニットが目的を果たさず行動済みになったら、ツッコミ+自動ターン終了で回復する */
   watchKinds?: string[];
   /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
@@ -115,38 +119,13 @@ export function tutorialSteps(): TutorialStep[] {
     return undefined;
   };
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-  /** 生産→移動→攻撃を、間を置いて順に表示する */
-  const autoAttack = async (
-    g: Game,
-    hooks: { refresh: () => void; attackWithDialog: (a: Unit, d: Unit) => Promise<void> },
-    kind: string, targetKind: string, moveTo: [number, number],
-    withDialog = false,
-  ): Promise<void> => {
-    const refresh = hooks.refresh;
-    const u = autoProduce(g, kind);
-    const target = findE(g, targetKind);
-    const t = tile(g, moveTo[0], moveTo[1]);
-    if (!u || !target || !t) return;
-    g.selected = u;
-    refresh();
-    await sleep(1100);
-    if (!unitAt(g, t)) moveUnit(g, u, t, 0);
-    refresh();
-    await sleep(1100);
-    u.moved = false;
-    if (withDialog) {
-      await hooks.attackWithDialog(u, target);
-    } else {
-      attack(g, u, target);
-    }
-    refresh();
-  };
   return [
     {
       info: true,
       text: 'ヘックス戦記へようこそ! ぼく、WhiteCULが案内するよ。ここは練習用の小さなマップ。左が味方首都、右が敵首都だよ。まずはユニットを生産して、3すくみの基本を覚えよう。',
     },
     {
+      focusHex: TUTORIAL_LAYOUT.airport,
       text: '戦闘機は戦車に強いんだ。味方空港のヘックスをクリックして、右ペインから「戦闘機」を生産してみて。戦闘機は空港でしか生産できないよ。',
       done: (g) => has(g, 'air_jet'),
     },
@@ -155,16 +134,45 @@ export function tutorialSteps(): TutorialStep[] {
       done: (g) => g.turn >= 2,
     },
     {
+      focusKind: 'air_jet',
       text: '戦闘機をクリックして、敵の戦車の隣まで移動し、戦車をクリックして攻撃してみて。攻撃の確認が出たら「アニメーション」を押すと戦闘画面が見られるよ。戦闘機のミサイルは戦車に1.5倍のダメージだよ。',
       watchKinds: ['air_jet'],
       done: (g) => enemyDamaged(g, 'ground_tank'),
     },
     {
       info: true,
-      text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車の出番だよ。戦車を生産して、敵の対空ミサイルを攻撃するね。戦車の主砲は対空ミサイルに1.5倍だよ。',
-      auto: (g, hooks) => autoAttack(g, hooks, 'ground_tank', 'ground_sam', [62, 66], true),
+      text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車の出番だよ。',
     },
     {
+      info: true,
+      text: '戦車を生産するね。',
+      auto: async (g, hooks) => {
+        const u = autoProduce(g, 'ground_tank');
+        if (u) g.selected = u;
+        hooks.refresh();
+      },
+    },
+    {
+      info: true,
+      text: '戦車の主砲は対空ミサイルに1.5倍だよ。敵の対空ミサイルの前まで移動して、攻撃するね。攻撃ダイアログが出たら「OK」か「アニメーション」を選んでね。',
+      auto: async (g, hooks) => {
+        const u = findP(g, 'ground_tank');
+        const target = findE(g, 'ground_sam');
+        const t = tile(g, 62, 66);
+        if (!u || !target || !t) return;
+        g.selected = u;
+        hooks.refresh();
+        await sleep(1100);
+        if (!unitAt(g, t)) moveUnit(g, u, t, 0);
+        hooks.refresh();
+        await sleep(1100);
+        u.moved = false;
+        await hooks.attackWithDialog(u, target);
+        hooks.refresh();
+      },
+    },
+    {
+      focusHex: TUTORIAL_LAYOUT.pCapital,
       text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。味方首都か、その隣のヘックスから「対空ミサイル」を生産してみて。',
       done: (g) => has(g, 'ground_sam'),
     },
@@ -178,6 +186,8 @@ export function tutorialSteps(): TutorialStep[] {
       },
     },
     {
+      focusKind: 'ground_sam',
+      ensureEnemyJet: true,
       text: '対空ミサイルをクリックして、敵の戦闘機が射程(2〜5ヘックス)に入る位置から攻撃してみて。隣接すると撃てないから注意してね。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃うよ。',
       watchKinds: ['ground_sam'],
       done: (g) => enemyDamaged(g, 'air_jet'),
