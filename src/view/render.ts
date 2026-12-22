@@ -921,6 +921,16 @@ class BoardScene extends Phaser.Scene {
       for (let i = 1; i < pts.length; i++) gl.lineTo(pts[i].x, pts[i].y);
       gl.strokePath();
     };
+    /** 縁をぼかした帯: 太く薄い線から細く濃い線へ重ね、試作画像のぼかし(岸辺・路肩)を再現する */
+    const strokeFeathered = (gfx: Phaser.GameObjects.Graphics, pts: Pt[], width: number, color: number, alpha: number): void => {
+      if (pts.length < 2) return;
+      for (const [scale, a] of [[1.45, 0.1], [1.3, 0.18], [1.16, 0.32], [1.0, alpha * 0.7]] as const) {
+        gfx.lineStyle(width * scale, color, a);
+        gfx.beginPath(); gfx.moveTo(pts[0].x, pts[0].y);
+        for (const p of pts.slice(1)) gfx.lineTo(p.x, p.y);
+        gfx.strokePath();
+      }
+    };
     /** 中央線の白破線: 点列を距離で歩き、dash 区間だけ描く */
     const strokeDashes = (pts: Pt[], dash: number, gap: number): void => {
       let on = true;
@@ -971,8 +981,7 @@ class BoardScene extends Phaser.Scene {
       if (run.length >= 2) runs.push(run);
       for (const pts of runs) {
         const curve = smoothLine(pts);
-        gl.lineStyle(size * (national ? 0.5 : 0.44), 0x605848, 0.75); // 土の路肩
-        strokePts(curve);
+        strokeFeathered(gl, curve, size * (national ? 0.5 : 0.44), 0x605848, 0.75); // 土の路肩(縁ぼかし)
         gl.lineStyle(size * (national ? 0.38 : 0.32), 0x4a4c50, 1); // アスファルト
         strokePts(curve);
         gl.lineStyle(size * (national ? 0.26 : 0.2), 0x55575c, 0.5); // 路面の明るさのばらつき
@@ -1011,15 +1020,8 @@ class BoardScene extends Phaser.Scene {
       let stampIdx = 0;
       for (const pts of runs) {
         const curve = smoothLine(pts);
-        // 湿った岸辺(試作: 色(58,64,42)・不透明度0.78・幅0.44、縁はぼかしの代わりに薄い外側を重ねる)
-        bank.lineStyle(size * 0.5, 0x3a402a, 0.3);
-        bank.beginPath(); bank.moveTo(curve[0].x, curve[0].y);
-        for (const p of curve.slice(1)) bank.lineTo(p.x, p.y);
-        bank.strokePath();
-        bank.lineStyle(size * 0.44, 0x3a402a, 0.78);
-        bank.beginPath(); bank.moveTo(curve[0].x, curve[0].y);
-        for (const p of curve.slice(1)) bank.lineTo(p.x, p.y);
-        bank.strokePath();
+        // 湿った岸辺(試作: 色(58,64,42)・不透明度0.78・幅0.44・縁ぼかし)
+        strokeFeathered(bank, curve, size * 0.44, 0x3a402a, 0.78);
         if (hasTex) {
           // 水面テクスチャの円形スタンプを流れに沿って敷き詰める(帯幅0.32)
           const step = size * 0.12;
