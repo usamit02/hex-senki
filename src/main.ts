@@ -15,7 +15,7 @@ import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, move
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
 import { airportAt, capitalOf, createGame, income, resupplyOnOwnedTowns, tileAt, townAt, unitAt } from './game/state';
 import { settleAirUnitsAtTurnStart } from './game/rules';
-import { createTutorialPanel, tutorialMap, tutorialSteps, type TutorialStep } from './ui/tutorial';
+import { createTutorialPanel, TUTORIAL_LAYOUT, tutorialMap, tutorialSteps, type TutorialStep } from './ui/tutorial';
 import { showSettingsScreen } from './ui/settings';
 import { showMapList } from './ui/maplist';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playCarrierSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
@@ -43,7 +43,7 @@ import { getTheme } from './game/themes';
 import { validateUnitDefs } from './game/validate';
 import { DEFAULT_SETTINGS, type GameSettings } from './game/types';
 import { beginCpuTurn, finishEnemyTurn } from './game/turn';
-import { distance, key } from './game/hex';
+import { distance, fromOffset, key } from './game/hex';
 import type { Game, MapData, ThemeId, Tile, Unit, UnitDefs } from './game/types';
 import { createHud, type ContextAction } from './ui/ui';
 
@@ -188,13 +188,13 @@ const tutorialPanel = createTutorialPanel({
 function showTutorialStep(): void {
   const step = tutorialStepList[tutorialStepIndex];
   if (!step) { tutorialPanel.hide(); return; }
-  if (step.auto && game) {
-    step.auto(game);
-    refresh();
-  }
   tutorialPanel.show(step.text, !!step.info);
   // VOICEVOX が接続されていれば WhiteCUL が読み上げる。未接続でも吹き出しで説明する
   if (game?.settings.voice) speak(step.text, 23, 'ally', 'objective', speechPhase);
+  if (step.auto && game) {
+    const g = game;
+    void step.auto(g, refresh);
+  }
 }
 
 function advanceTutorialStep(): void {
@@ -212,6 +212,25 @@ function checkTutorialStep(): void {
   if (!tutorialActive || !game) return;
   const step = tutorialStepList[tutorialStepIndex];
   if (!step || step.info || !step.done) return;
+  // 戦闘機生産のステップでヘリを作ってしまったら、ツッコミを入れて消去し、戦闘機を生産する
+  if (tutorialStepIndex === 1) {
+    const heli = game.units.find((u) => u.side === 'p' && u.kind === 'air_heli' && u.hp > 0);
+    if (heli) {
+      const line = 'あれ、それヘリコプターだよ! ここでは戦闘機を作ってほしいんだ。ヘリは消して、戦闘機を生産しておくね。';
+      tutorialPanel.show(line, false);
+      if (game.settings.voice) speak(line, 23, 'ally', 'objective', speechPhase);
+      game.units.splice(game.units.indexOf(heli), 1);
+      const airportTile = tileAt(game, fromOffset(...TUTORIAL_LAYOUT.airport));
+      if (airportTile) produce(game, 'p', 'air_jet', airportTile, true);
+      renderer.draw(game);
+      hud.update(game);
+      // ツッコミを読めるよう少し待ってから次のステップへ
+      window.setTimeout(() => {
+        if (tutorialActive && tutorialStepIndex === 1) advanceTutorialStep();
+      }, 3000);
+      return;
+    }
+  }
   if (step.done(game)) advanceTutorialStep();
 }
 
@@ -234,6 +253,12 @@ function startTutorial(): void {
   for (const a of game.airports) a.owner = 'p';
   cmdEnabled = false; // 案内はチュートリアルパネルで行う(師団長パネルと二重に出さない)
   game.message = 'チュートリアル開始。WhiteCULの案内に従って進めてください。';
+  // 最初の生産に備えて、選択ヘックスを空港にしておく
+  const airportTile = tileAt(game, fromOffset(...TUTORIAL_LAYOUT.airport));
+  if (airportTile) {
+    game.selectedHex = airportTile;
+    game.selected = null;
+  }
   centerOnCapital('p');
   refresh();
   showTutorialStep();

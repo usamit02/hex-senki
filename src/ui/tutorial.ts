@@ -72,7 +72,7 @@ export interface TutorialStep {
   /** 操作ステップの完了判定 */
   done?: (g: Game) => boolean;
   /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
-  auto?: (g: Game) => void;
+  auto?: (g: Game, refresh: () => void) => Promise<void>;
 }
 
 const has = (g: Game, kind: string): boolean =>
@@ -106,14 +106,24 @@ export function tutorialSteps(): TutorialStep[] {
     }
     return undefined;
   };
-  const autoAttack = (g: Game, kind: string, targetKind: string, moveTo: [number, number]): void => {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  /** 生産→移動→攻撃を、間を置いて順に表示する */
+  const autoAttack = async (
+    g: Game, refresh: () => void, kind: string, targetKind: string, moveTo: [number, number],
+  ): Promise<void> => {
     const u = autoProduce(g, kind);
     const target = findE(g, targetKind);
     const t = tile(g, moveTo[0], moveTo[1]);
     if (!u || !target || !t) return;
+    g.selected = u;
+    refresh();
+    await sleep(1100);
     if (!unitAt(g, t)) moveUnit(g, u, t, 0);
+    refresh();
+    await sleep(1100);
     u.moved = false;
     attack(g, u, target);
+    refresh();
   };
   return [
     {
@@ -135,41 +145,49 @@ export function tutorialSteps(): TutorialStep[] {
     {
       info: true,
       text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車の出番だよ。戦車を生産して、敵の対空ミサイルを攻撃するね。戦車の主砲は対空ミサイルに1.5倍だよ。',
-      auto: (g) => autoAttack(g, 'ground_tank', 'ground_sam', [62, 66]),
+      auto: (g, refresh) => autoAttack(g, refresh, 'ground_tank', 'ground_sam', [62, 66]),
     },
     {
       info: true,
       text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。生産して、敵の戦闘機を射程2〜5ヘックスから攻撃するね。対空ミサイルは航空機に1.8倍。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃ったよ。',
-      auto: (g) => autoAttack(g, 'ground_sam', 'air_jet', [61, 62]),
+      auto: (g, refresh) => autoAttack(g, refresh, 'ground_sam', 'air_jet', [61, 62]),
     },
     {
       info: true,
-      text: '3すくみはバッチリだね! 次は都市の占領だよ。占領できるのは歩兵だけ。トラックと歩兵を生産して、歩兵を乗せて「中間の町」まで運び、降車して占領するね。',
-      auto: (g) => {
-        const truck = autoProduce(g, 'ground_truck');
-        const inf = autoProduce(g, 'ground_infantry');
-        if (!truck || !inf) return;
-        boardUnit(g, inf, truck, 0);
-        const near = tile(g, 63, 64);
-        if (near && !unitAt(g, near)) moveUnit(g, truck, near, 0);
-        const town = tile(g, ...TUTORIAL_LAYOUT.town);
-        if (town && disembarkUnit(g, truck, town, inf)) confirmUnit(g, inf);
+      text: '3すくみはバッチリだね! 次は都市の占領だよ。占領できるのは歩兵だけ。トラックと歩兵を生産するから、ここからは自分で運んでみてね。',
+      auto: async (g, refresh) => {
+        autoProduce(g, 'ground_truck');
+        refresh();
+        await sleep(700);
+        autoProduce(g, 'ground_infantry');
+        refresh();
       },
+    },
+    {
+      text: '歩兵をクリックしてトラックのヘックスをクリックすると搭乗できるよ。トラックを「中間の町」の隣まで移動して、町のヘックスをクリックして歩兵を降車させ、占領してみて。',
+      done: (g) => g.towns.find((t) => t.name === '中間の町')?.owner === 'p',
     },
     {
       info: true,
       text: '中間の町を占領できたね! 占領した都市からは毎ターン収入が入るよ。最後に、歩兵をもう一度トラックに乗せて敵首都まで運び、占領するね。首都を取れば勝ちだよ。',
-      auto: (g) => {
+      auto: async (g, refresh) => {
         const truck = findP(g, 'ground_truck');
         const inf = findP(g, 'ground_infantry');
         if (!truck || !inf) return;
         inf.moved = false;
         inf.acted = false;
+        truck.moved = false;
+        truck.acted = false;
         boardUnit(g, inf, truck, 0);
+        refresh();
+        await sleep(1100);
         const near = tile(g, 67, 64);
         if (near && !unitAt(g, near)) moveUnit(g, truck, near, 0);
+        refresh();
+        await sleep(1100);
         const cap = tile(g, ...TUTORIAL_LAYOUT.eCapital);
         if (cap && disembarkUnit(g, truck, cap, inf)) confirmUnit(g, inf);
+        refresh();
       },
     },
     {
