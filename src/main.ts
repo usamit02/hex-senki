@@ -188,6 +188,10 @@ const tutorialPanel = createTutorialPanel({
 function showTutorialStep(): void {
   const step = tutorialStepList[tutorialStepIndex];
   if (!step) { tutorialPanel.hide(); return; }
+  if (step.auto && game) {
+    step.auto(game);
+    refresh();
+  }
   tutorialPanel.show(step.text, !!step.info);
   // VOICEVOX が接続されていれば WhiteCUL が読み上げる。未接続でも吹き出しで説明する
   if (game?.settings.voice) speak(step.text, 23, 'ally', 'objective', speechPhase);

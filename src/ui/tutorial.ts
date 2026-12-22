@@ -1,4 +1,7 @@
-import type { Game, MapData } from '../game/types';
+import type { Game, MapData, Tile, Unit } from '../game/types';
+import { tileAt, unitAt } from '../game/state';
+import { attack, boardUnit, confirmUnit, disembarkUnit, moveUnit, produce } from '../game/rules';
+import { fromOffset } from '../game/hex';
 
 /**
  * 初心者向けチュートリアル。
@@ -68,21 +71,50 @@ export interface TutorialStep {
   info?: boolean;
   /** 操作ステップの完了判定 */
   done?: (g: Game) => boolean;
+  /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
+  auto?: (g: Game) => void;
 }
 
 const has = (g: Game, kind: string): boolean =>
   g.units.some((u) => u.side === 'p' && u.kind === kind && u.hp > 0);
 const enemyDamaged = (g: Game, kind: string): boolean =>
   g.units.some((u) => u.side === 'e' && u.kind === kind && u.hp < g.defs[kind].hp);
-const townOwner = (g: Game, name: string) => g.towns.find((t) => t.name === name)?.owner;
 
 export function tutorialSteps(): TutorialStep[] {
-  let turnAtStep = 0;
-  const nextTurn = (g: Game): boolean => {
-    if (turnAtStep === 0) turnAtStep = g.turn;
-    return g.turn > turnAtStep;
+  const tile = (g: Game, col: number, row: number): Tile | undefined =>
+    tileAt(g, fromOffset(col, row));
+  const findP = (g: Game, kind: string): Unit | undefined =>
+    g.units.find((u) => u.side === 'p' && u.kind === kind && u.hp > 0);
+  const findE = (g: Game, kind: string): Unit | undefined =>
+    g.units.find((u) => u.side === 'e' && u.kind === kind && u.hp > 0);
+  /** 首都とその隣接で空いている生産ヘックスを探して生産し、すぐ行動可能にする */
+  const autoProduce = (g: Game, kind: string): Unit | undefined => {
+    const [cc, cr] = TUTORIAL_LAYOUT.pCapital;
+    const spots: Array<[number, number]> = [
+      [cc, cr], [cc + 1, cr], [cc, cr + 1], [cc - 1, cr], [cc, cr - 1],
+      [cc + 1, cr - 1], [cc - 1, cr + 1],
+    ];
+    for (const [c, r] of spots) {
+      const t = tile(g, c, r);
+      if (!t || unitAt(g, t)) continue;
+      if (produce(g, 'p', kind, t, true)) {
+        const u = g.units[g.units.length - 1];
+        u.moved = false;
+        u.acted = false;
+        return u;
+      }
+    }
+    return undefined;
   };
-  const resetTurnMark = (): void => { turnAtStep = 0; };
+  const autoAttack = (g: Game, kind: string, targetKind: string, moveTo: [number, number]): void => {
+    const u = autoProduce(g, kind);
+    const target = findE(g, targetKind);
+    const t = tile(g, moveTo[0], moveTo[1]);
+    if (!u || !target || !t) return;
+    if (!unitAt(g, t)) moveUnit(g, u, t, 0);
+    u.moved = false;
+    attack(g, u, target);
+  };
   return [
     {
       info: true,
@@ -93,8 +125,8 @@ export function tutorialSteps(): TutorialStep[] {
       done: (g) => has(g, 'air_jet'),
     },
     {
-      text: '生産したユニットはそのターンは動けないんだ。下ペインの「ターン終了」を押して、次のターンにしよう。チュートリアルでは敵は動かないから安心してね。',
-      done: (g) => { const d = nextTurn(g); if (d) resetTurnMark(); return d; },
+      text: '生産したユニットはそのターンは動けないんだ。下ペインの「ターン終了」を1回押して、次のターンにしよう。チュートリアルでは敵は動かないから安心してね。',
+      done: (g) => g.turn >= 2,
     },
     {
       text: '戦闘機をクリックして、敵の戦車の隣まで移動し、戦車をクリックして攻撃してみて。攻撃の確認が出たら「アニメーション」を押すと戦闘画面が見られるよ。戦闘機のミサイルは戦車に1.5倍のダメージだよ。',
@@ -102,63 +134,43 @@ export function tutorialSteps(): TutorialStep[] {
     },
     {
       info: true,
-      text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車を作ろう。戦車は対空ミサイルに強いよ。',
-    },
-    {
-      text: '味方首都か、その隣のヘックスをクリックして、右ペインから「戦車」を生産してみて。',
-      done: (g) => has(g, 'ground_tank'),
-    },
-    {
-      text: '「ターン終了」を押して、次のターンにしよう。',
-      done: (g) => { const d = nextTurn(g); if (d) resetTurnMark(); return d; },
-    },
-    {
-      text: '戦車を敵の対空ミサイルの隣まで移動して、攻撃してみて。戦車の主砲は対空ミサイルに1.5倍だよ。',
-      done: (g) => enemyDamaged(g, 'ground_sam'),
+      text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車の出番だよ。戦車を生産して、敵の対空ミサイルを攻撃するね。戦車の主砲は対空ミサイルに1.5倍だよ。',
+      auto: (g) => autoAttack(g, 'ground_tank', 'ground_sam', [62, 66]),
     },
     {
       info: true,
-      text: 'その調子! 戦車は対空ミサイルに強い。最後は対空ミサイルを作ろう。対空ミサイルは戦闘機に強いんだ。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃うよ。',
-    },
-    {
-      text: '味方首都か、その隣のヘックスから「対空ミサイル」を生産してみて。',
-      done: (g) => has(g, 'ground_sam'),
-    },
-    {
-      text: '「ターン終了」を押して、次のターンにしよう。',
-      done: (g) => { const d = nextTurn(g); if (d) resetTurnMark(); return d; },
-    },
-    {
-      text: '対空ミサイルをクリックして、敵の戦闘機が射程(2〜5ヘックス)に入る位置から攻撃してみて。隣接すると撃てないから注意してね。対空ミサイルは航空機に1.8倍だよ。',
-      done: (g) => enemyDamaged(g, 'air_jet'),
+      text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。生産して、敵の戦闘機を射程2〜5ヘックスから攻撃するね。対空ミサイルは航空機に1.8倍。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃ったよ。',
+      auto: (g) => autoAttack(g, 'ground_sam', 'air_jet', [61, 62]),
     },
     {
       info: true,
-      text: '3すくみはバッチリだね! 次は都市の占領だよ。占領できるのは歩兵だけ。トラックに乗せると速く運べるんだ。',
-    },
-    {
-      text: '味方首都か、その隣のヘックスから「トラック」と「歩兵」を1台ずつ生産してみて。生産できるヘックスは首都とその隣だよ。',
-      done: (g) => has(g, 'ground_truck') && has(g, 'ground_infantry'),
-    },
-    {
-      text: '「ターン終了」を押して、次のターンにしよう。',
-      done: (g) => { const d = nextTurn(g); if (d) resetTurnMark(); return d; },
-    },
-    {
-      text: '歩兵をクリックして、トラックのいるヘックスをクリックすると搭乗できるよ。移動範囲内にトラックがいないときは、先に歩兵をトラックの隣まで移動させてね。',
-      done: (g) => g.units.some((u) => u.side === 'p' && u.kind === 'ground_infantry' && u.carriedBy),
-    },
-    {
-      text: 'トラックをクリックして「中間の町」の隣まで移動し、町のヘックスをクリックして歩兵を降車させてみて。降車した歩兵が町に乗れば占領できるよ。ターンが足りなければ「ターン終了」で進めてね。',
-      done: (g) => townOwner(g, '中間の町') === 'p',
+      text: '3すくみはバッチリだね! 次は都市の占領だよ。占領できるのは歩兵だけ。トラックと歩兵を生産して、歩兵を乗せて「中間の町」まで運び、降車して占領するね。',
+      auto: (g) => {
+        const truck = autoProduce(g, 'ground_truck');
+        const inf = autoProduce(g, 'ground_infantry');
+        if (!truck || !inf) return;
+        boardUnit(g, inf, truck, 0);
+        const near = tile(g, 63, 64);
+        if (near && !unitAt(g, near)) moveUnit(g, truck, near, 0);
+        const town = tile(g, ...TUTORIAL_LAYOUT.town);
+        if (town && disembarkUnit(g, truck, town, inf)) confirmUnit(g, inf);
+      },
     },
     {
       info: true,
-      text: '中間の町を占領できたね! 占領した都市からは毎ターン収入が入るよ。最後に、同じように歩兵を運んで敵首都を占領しよう。首都を取れば勝ちだよ。',
-    },
-    {
-      text: '歩兵をもう一度トラックに乗せて運ぶか、歩いて敵首都まで行って占領してみて。敵首都のヘックスに歩兵が乗ればクリアだよ。',
-      done: (g) => townOwner(g, '敵首都') === 'p' || g.over,
+      text: '中間の町を占領できたね! 占領した都市からは毎ターン収入が入るよ。最後に、歩兵をもう一度トラックに乗せて敵首都まで運び、占領するね。首都を取れば勝ちだよ。',
+      auto: (g) => {
+        const truck = findP(g, 'ground_truck');
+        const inf = findP(g, 'ground_infantry');
+        if (!truck || !inf) return;
+        inf.moved = false;
+        inf.acted = false;
+        boardUnit(g, inf, truck, 0);
+        const near = tile(g, 67, 64);
+        if (near && !unitAt(g, near)) moveUnit(g, truck, near, 0);
+        const cap = tile(g, ...TUTORIAL_LAYOUT.eCapital);
+        if (cap && disembarkUnit(g, truck, cap, inf)) confirmUnit(g, inf);
+      },
     },
     {
       info: true,
