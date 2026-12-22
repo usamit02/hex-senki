@@ -563,6 +563,7 @@ class BoardScene extends Phaser.Scene {
       if (!this.textures.exists(keyName)) this.load.image(keyName, `${base}maptex/town_${kind}.webp`);
     }
     if (!this.textures.exists('maptex_river')) this.load.image('maptex_river', `${base}maptex/river.webp`);
+    if (!this.textures.exists('maptex_airport')) this.load.image('maptex_airport', `${base}maptex/airport.webp`);
   }
 
   create(): void {
@@ -1164,7 +1165,8 @@ class BoardScene extends Phaser.Scene {
     }
     // 写実アイコン画像の層: 占領状態などが変わった時だけ作り直す
     if (this.townIconLayer) {
-      const sig = g.settings.theme + '|' + g.towns.map((t) => `${t.hexId}:${t.owner}:${t.capital ? 1 : 0}:${t.population}`).join(',');
+      const sig = g.settings.theme + '|' + g.towns.map((t) => `${t.hexId}:${t.owner}:${t.capital ? 1 : 0}:${t.population}`).join(',')
+        + '|' + g.airports.map((a) => `${a.hexId}:${a.owner}`).join(',');
       if (sig !== this.townIconSig) {
         this.townIconSig = sig;
         this.townIconLayer.removeAll(true);
@@ -1182,15 +1184,28 @@ class BoardScene extends Phaser.Scene {
             img.setDisplaySize(spec.w, spec.w);
             this.townIconLayer.add(img);
           }
+          // 空港も市・町・村と同じ写実寄りアイコン画像(滑走路+ターミナル+管制塔)
+          if (this.textures.exists('maptex_airport')) {
+            for (const airport of g.airports) {
+              const { x, y } = toPixel(airport.at, size);
+              const img = this.add.image(x, y + size * 0.08, 'maptex_airport');
+              img.setDisplaySize(size * 1.6, size * 1.6);
+              this.townIconLayer.add(img);
+            }
+          }
         }
       }
     }
-    // 空港: 滑走路+管制塔のアイコンと所有リング(towns と同じ流儀)
+    // 空港: 滑走路+管制塔のアイコンと所有リング(towns と同じ流儀)。
+    // 現代戦テーマは写実寄りアイコン画像を使う(画像は townIconLayer 側)
     for (const airport of g.airports) {
       const { x, y } = toPixel(airport.at, size);
       const ring = airport.owner === 'p' ? player : airport.owner === 'e' ? enemy : NEUTRAL;
       gtw.lineStyle(4, ring, 1);
-      gtw.strokeCircle(x, y, S * 0.5);
+      gtw.strokeCircle(x, y, S * 0.62);
+      gtw.fillStyle(0x000000, 0.28);
+      gtw.fillEllipse(x, y + size * 0.42, size * 1.44, size * 0.32);
+      if (g.settings.theme === 'modern' && this.textures.exists('maptex_airport')) continue;
       // 滑走路
       gtw.fillStyle(0x3c4652, 1);
       gtw.fillRect(x - S * 0.46, y + S * 0.1, S * 0.92, S * 0.2);
