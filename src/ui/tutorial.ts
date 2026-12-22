@@ -77,6 +77,10 @@ export interface TutorialStep {
   focusHex?: readonly [number, number];
   /** 対空ミサイル攻撃ステップ用: 敵戦闘機が居なければ射程内に出現させる */
   ensureEnemyJet?: boolean;
+  /** 戦車実演用: 敵対空ミサイルが居なければ所定位置に出現させる */
+  ensureEnemySam?: boolean;
+  /** 首都周辺で空いている生産ヘックスにカーソルを合わせる */
+  focusProduceHex?: boolean;
   /** この種別のユニットが目的を果たさず行動済みになったら、ツッコミ+自動ターン終了で回復する */
   watchKinds?: string[];
   /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
@@ -165,6 +169,7 @@ export function tutorialSteps(): TutorialStep[] {
     },
     {
       info: true,
+      ensureEnemySam: true,
       text: '戦車の主砲は対空ミサイルに1.5倍だよ。敵の対空ミサイルの前まで移動して、攻撃するね。攻撃ダイアログが出たら「OK」か「アニメーション」を選んでね。',
       auto: async (g, hooks) => {
         const u = findP(g, 'ground_tank');
@@ -184,6 +189,7 @@ export function tutorialSteps(): TutorialStep[] {
     },
     {
       focusHex: TUTORIAL_LAYOUT.pCapital,
+      focusProduceHex: true,
       text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。味方首都か、その隣のヘックスから「対空ミサイル」を生産してみて。',
       done: (g) => has(g, 'ground_sam'),
     },

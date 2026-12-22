@@ -200,8 +200,24 @@ function showTutorialStep(): void {
       }
     }
   }
+  if (step.ensureEnemySam && game
+    && !game.units.some((u) => u.side === 'e' && u.kind === 'ground_sam' && u.hp > 0)) {
+    const [ec, er] = TUTORIAL_LAYOUT.enemySam;
+    for (const [dc, dr] of [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]] as const) {
+      const t = tileAt(game, fromOffset(ec + dc, er + dr));
+      if (t && !unitAt(game, t) && spawn(game, 'e', 'ground_sam', t)) break;
+    }
+  }
   if (step.focusHex && game) {
-    const t = tileAt(game, fromOffset(...step.focusHex));
+    let t = tileAt(game, fromOffset(...step.focusHex));
+    if (step.focusProduceHex && t && unitAt(game, t)) {
+      // 首都が塞がっていたら、隣接する空きヘックスに合わせる
+      const [cc, cr] = step.focusHex;
+      for (const [dc, dr] of [[1, 0], [0, 1], [-1, 0], [0, -1], [1, -1], [-1, 1]] as const) {
+        const cand = tileAt(game, fromOffset(cc + dc, cr + dr));
+        if (cand && !unitAt(game, cand)) { t = cand; break; }
+      }
+    }
     if (t) {
       game.selectedHex = t;
       game.selected = unitAt(game, t) ?? null;
