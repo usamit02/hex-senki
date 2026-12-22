@@ -1188,8 +1188,8 @@ class BoardScene extends Phaser.Scene {
           if (this.textures.exists('maptex_airport')) {
             for (const airport of g.airports) {
               const { x, y } = toPixel(airport.at, size);
-              const img = this.add.image(x, y - size * 0.24, 'maptex_airport');
-              img.setDisplaySize(size * 1.6, size * 1.6);
+              const img = this.add.image(x, y - size * 0.08, 'maptex_airport');
+              img.setDisplaySize(size * 1.76, size * 1.76);
               this.townIconLayer.add(img);
             }
           }
@@ -1203,8 +1203,6 @@ class BoardScene extends Phaser.Scene {
       const ring = airport.owner === 'p' ? player : airport.owner === 'e' ? enemy : NEUTRAL;
       gtw.lineStyle(4, ring, 1);
       gtw.strokeCircle(x, y, S * 0.62);
-      gtw.fillStyle(0x000000, 0.28);
-      gtw.fillEllipse(x, y + size * 0.42, size * 1.44, size * 0.32);
       if (g.settings.theme === 'modern' && this.textures.exists('maptex_airport')) continue;
       // 滑走路
       gtw.fillStyle(0x3c4652, 1);
