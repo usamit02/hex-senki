@@ -17,7 +17,7 @@ import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game
 import { showSettingsScreen } from './ui/settings';
 import { showMapList } from './ui/maplist';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playCarrierSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
-import { bgmResume, bgmSetPhase, bgmSuspend } from './audio/bgm';
+import { bgmRestore, bgmResume, bgmSaveState, bgmSetPhase, bgmSuspend } from './audio/bgm';
 
 // ---------- BGM の場面切り替え ----------
 // 画面(設定・ロード)を開いている間は setting.mp3、閉じたら現在のターンの曲へ戻す。
@@ -330,6 +330,7 @@ async function startFromSave(data: SaveData): Promise<boolean> {
     refresh();
     return false;
   }
+  await bgmRestore(data.bgm); // 差し替え曲と音量を復元(選び直し不要)
   cmdSpeakers.ally = game.allySpeaker ?? game.settings.voiceSpeakerAlly;
   refresh();
   return true;
@@ -1174,7 +1175,7 @@ const hud = createHud({
     const g = game;
     if (!g) return;
     const label = mapData?.name ?? 'マップ';
-    if (addSave(g, label, mapData, mapFileName)) {
+    if (addSave(g, label, mapData, mapFileName, bgmSaveState())) {
       g.message = 'セーブしました。';
     } else {
       hud.showError('セーブは最大16件までです。ロード画面から不要なセーブを削除してください。');

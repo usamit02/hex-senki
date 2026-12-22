@@ -47,6 +47,8 @@ export interface SaveData {
   delegations?: Array<{ unit: number; objectiveKey: string }>;
   /** 師団長の声(師団パネルで選択)。未保存なら設定画面の値を使う */
   allySpeaker?: number;
+  /** BGM設定(音量と差し替え曲の参照。曲本体は IndexedDB に保存) */
+  bgm?: { volume: number; p?: { key: string; name: string }; e?: { key: string; name: string } };
 }
 
 export interface SaveEntry {
@@ -157,7 +159,7 @@ function pruneStoredMaps(): void {
 }
 
 /** セーブを追加する。16件を超える場合は false。map を渡すと、そのマップの識別情報(指紋・名前・ファイル名)だけをセーブに残す */
-export function addSave(g: Game, label: string, map?: MapData, mapFile?: string): boolean {
+export function addSave(g: Game, label: string, map?: MapData, mapFile?: string, bgm?: SaveData['bgm']): boolean {
   const entries = listSaves();
   if (entries.length >= MAX_SAVES) return false;
   const data = makeSaveData(g);
@@ -166,6 +168,7 @@ export function addSave(g: Game, label: string, map?: MapData, mapFile?: string)
     data.mapName = map.name;
     data.mapFile = mapFile;
   }
+  if (bgm) data.bgm = bgm;
   entries.push({ savedAt: Date.now(), label, data });
   writeSaves(entries);
   pruneStoredMaps();

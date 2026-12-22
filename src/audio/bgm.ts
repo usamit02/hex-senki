@@ -3,7 +3,10 @@
  * - setting.mp3: ゲーム開始前と、新規ゲーム(設定)画面・ロード画面を開いている間
  * - player.mp3: プレイヤーターン
  * - cpu.mp3: CPUターン
- * 自軍・敵軍の曲は、下ペインからファイル選択した mp4 で差し替えられる(セッション限り)。
+ * 自軍・敵軍の曲は、下ペインからファイル選択した mp3 等で差し替えられる。
+ * 差し替えた曲は IndexedDB に保存し、セーブデータには参照(キーとファイル名)と
+ * 音量を記録する。ロード時は自動で復元され、選び直しは不要。
+ * 音量は下ペインのスライダーで、現在の音量(BGM_VOLUME)を最大として0まで下げられる。
  * 下ペインのボタンで停止・再開もできる。ブラウザの自動再生制限で開始が弾かれた場合は、
  * 最初のクリック等の操作のタイミングで再生を再試行する。
  */
@@ -17,11 +20,20 @@ interface BgmTrack {
   audio: HTMLAudioElement;
   name: string;
   objectUrl: boolean; // ファイル選択で作った URL か(差し替え時に revoke する)
+  customKey?: string; // IndexedDB に保存した差し替え曲のキー(同梱曲は undefined)
+}
+
+/** セーブデータに記録する BGM 設定(曲本体は IndexedDB、ここは参照のみ) */
+export interface BgmSaveState {
+  volume: number; // 0〜1(1 = BGM_VOLUME)
+  p?: { key: string; name: string };
+  e?: { key: string; name: string };
 }
 
 const BUNDLED: Record<BgmPhase, string> = { setting: 'setting.mp3', p: 'player.mp3', e: 'cpu.mp3' };
 const tracks: Record<BgmPhase, BgmTrack | null> = { setting: null, p: null, e: null };
 let enabled = true; // 既定は自動再生。下ペインのボタンで停止できる
+let volumeRatio = 1; // 0〜1。実際の音量は BGM_VOLUME × volumeRatio
 let phase: BgmPhase = 'setting';
 let listener: (() => void) | null = null;
 let unlockArmed = false;
@@ -40,7 +52,7 @@ function track(phaseWanted: BgmPhase): BgmTrack {
   if (!t) {
     const audio = new Audio(`${import.meta.env.BASE_URL}${BUNDLED[phaseWanted]}`);
     audio.loop = true;
-    audio.volume = BGM_VOLUME;
+    audio.volume = BGM_VOLUME * volumeRatio;
     audio.preload = 'auto';
     t = { audio, name: BUNDLED[phaseWanted], objectUrl: false };
     tracks[phaseWanted] = t;
@@ -73,20 +85,110 @@ function pauseAll(except?: BgmPhase): void {
   }
 }
 
-/** ファイルダイアログで選んだファイルを、その陣営の BGM として設定する(同梱曲の差し替え) */
+/** ファイルダイアログで選んだファイルを、その陣営の BGM として設定し、IndexedDB に保存する */
 export function bgmSetFile(side: BgmSide, file: File): void {
+  void (async () => {
+    const key = await trackKey(file);
+    try { await idbPut(key, file); } catch { /* 保存できなくても再生はする */ }
+    setCustomTrack(side, file, file.name, key);
+  })();
+}
+
+// ---------- 差し替え曲の IndexedDB 保存 ----------
+const IDB_NAME = 'hexsenki-bgm';
+const IDB_STORE = 'tracks';
+
+function idbOpen(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore(IDB_STORE); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut(key: string, blob: Blob): Promise<void> {
+  const db = await idbOpen();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(blob, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+async function idbGet(key: string): Promise<Blob | null> {
+  const db = await idbOpen();
+  const blob = await new Promise<Blob | null>((resolve, reject) => {
+    const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return blob;
+}
+
+/** ファイル内容のハッシュをキーにする(同じ曲は1つだけ保存される) */
+async function trackKey(file: File): Promise<string> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return `${file.name}-${file.size}-${file.lastModified}`;
+  }
+}
+
+function setCustomTrack(side: BgmSide, blob: Blob, name: string, key: string): void {
   const old = tracks[side];
   if (old) {
     old.audio.pause();
     if (old.objectUrl) URL.revokeObjectURL(old.audio.src);
   }
-  const audio = new Audio(URL.createObjectURL(file));
+  const audio = new Audio(URL.createObjectURL(blob));
   audio.loop = true;
-  audio.volume = BGM_VOLUME;
+  audio.volume = BGM_VOLUME * volumeRatio;
   audio.preload = 'auto';
-  tracks[side] = { audio, name: file.name, objectUrl: true };
+  tracks[side] = { audio, name, objectUrl: true, customKey: key };
   if (enabled && phase === side) playCurrent();
   emit();
+}
+
+/** 音量を設定する(0〜1、1が最大=BGM_VOLUME)。全ての曲に即時反映する */
+export function bgmSetVolume(ratio: number): void {
+  volumeRatio = Math.min(1, Math.max(0, ratio));
+  for (const s of ['setting', 'p', 'e'] as BgmPhase[]) {
+    const t = tracks[s];
+    if (t) t.audio.volume = BGM_VOLUME * volumeRatio;
+  }
+  emit();
+}
+
+/** セーブデータへ記録する現在の BGM 設定 */
+export function bgmSaveState(): BgmSaveState {
+  const out: BgmSaveState = { volume: volumeRatio };
+  for (const side of ['p', 'e'] as BgmSide[]) {
+    const t = tracks[side];
+    if (t?.customKey) out[side] = { key: t.customKey, name: t.name };
+  }
+  return out;
+}
+
+/** セーブデータの BGM 設定を復元する(曲本体は IndexedDB から読む) */
+export async function bgmRestore(saved: BgmSaveState | undefined): Promise<void> {
+  if (!saved) return;
+  bgmSetVolume(saved.volume ?? 1);
+  for (const side of ['p', 'e'] as BgmSide[]) {
+    const ref = saved[side];
+    if (!ref) continue;
+    if (tracks[side]?.customKey === ref.key) continue;
+    try {
+      const blob = await idbGet(ref.key);
+      if (blob) setCustomTrack(side, blob, ref.name, ref.key);
+    } catch {
+      // 読めなければ同梱曲のまま続ける
+    }
+  }
 }
 
 /** 再生開始(再開)。現在の場面の曲を、止めた位置から鳴らす */
@@ -114,9 +216,10 @@ export function bgmSetPhase(next: BgmPhase): void {
 // 起動直後から設定画面の曲を鳴らす(自動再生が弾かれたら最初の操作で再試行する)
 playCurrent();
 
-export function bgmState(): { enabled: boolean; names: Record<BgmSide, string | null> } {
+export function bgmState(): { enabled: boolean; volume: number; names: Record<BgmSide, string | null> } {
   return {
     enabled,
+    volume: volumeRatio,
     names: {
       p: tracks.p?.name ?? BUNDLED.p,
       e: tracks.e?.name ?? BUNDLED.e,

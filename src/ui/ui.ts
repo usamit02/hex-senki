@@ -8,7 +8,7 @@ import { normalizeModel } from '../view/render3d';
 import { getTheme } from '../game/themes';
 import type { Game, Unit } from '../game/types';
 import { FALLBACK_SPEAKERS, fetchSpeakers } from '../audio/voicevox';
-import { bgmPlay, bgmSetFile, bgmState, bgmStop, onBgmChange, type BgmSide } from '../audio/bgm';
+import { bgmPlay, bgmSetFile, bgmSetVolume, bgmState, bgmStop, onBgmChange, type BgmSide } from '../audio/bgm';
 
 /** 生産ボタンのコスト表示用コイン */
 const COIN_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.6" fill="#f7c948" stroke="#a86e00" stroke-width="1.6"/><circle cx="10" cy="10" r="5.2" fill="none" stroke="#a86e00" stroke-width="1.3"/></svg>';
@@ -134,9 +134,12 @@ export function createHud(handlers: HudHandlers): Hud {
 
   // BGM(下ペイン): 再生/停止の切り替えと、自軍・敵軍それぞれの曲の選択
   const bgmToggle = el<HTMLButtonElement>('bgm-toggle');
+  const bgmVolume = el<HTMLInputElement>('bgm-volume');
+  bgmVolume.oninput = () => bgmSetVolume(Number(bgmVolume.value) / 100);
   const refreshBgm = (): void => {
     const st = bgmState();
     bgmToggle.textContent = st.enabled ? '⏸ 停止' : '▶ 再生';
+    bgmVolume.value = String(Math.round(st.volume * 100));
     el('bgm-name-p').textContent = st.names.p ?? '未設定';
     el('bgm-name-e').textContent = st.names.e ?? '未設定';
   };
