@@ -13,7 +13,9 @@ import { divisionHexLabels, divisionLabel, isLocalDebug, renderDivisionDebugTabl
 import { UnitModelLayer } from './view/render3d';
 import { attack, canProduce, cargoList, disembarkActionable, disembarkUnit, moveUnit, produce, reachable, resupplyFromAdjacentSupply, resupplyNeighborsOfSupply, settleCaptures } from './game/rules';
 import { buildBattleParams, canPlayBattleScene, confirmAttack, forecastBattle, initBattleSceneToggle, isBattleSceneEnabled, playBattleScene, type BattleParams } from './battle/index';
-import { airportAt, capitalOf, createGame, tileAt, townAt, unitAt } from './game/state';
+import { airportAt, capitalOf, createGame, income, resupplyOnOwnedTowns, tileAt, townAt, unitAt } from './game/state';
+import { settleAirUnitsAtTurnStart } from './game/rules';
+import { createTutorialPanel, tutorialMap, tutorialSteps, type TutorialStep } from './ui/tutorial';
 import { showSettingsScreen } from './ui/settings';
 import { showMapList } from './ui/maplist';
 import { playAttackSfx, playCaptureSfx, playExplosionSfx, playCarrierSfx, playMoveSfx, playRunSfx, playTurnSfx } from './audio/sfx';
@@ -147,6 +149,7 @@ function refresh(): void {
     hud.showInfo(infoHtml);
   }
   hud.drawMinimap(g, renderer.getViewport(), renderer.worldSize());
+  checkTutorialStep();
 }
 
 let loadingTimer: number | undefined;
@@ -171,6 +174,88 @@ function runWhenIdle(cb: () => void): void {
   } else {
     setTimeout(cb, 1500);
   }
+}
+
+// ---------- チュートリアル ----------
+let tutorialActive = false;
+let tutorialStepList: TutorialStep[] = [];
+let tutorialStepIndex = 0;
+const tutorialPanel = createTutorialPanel({
+  onNext: () => advanceTutorialStep(),
+  onExit: () => { void exitTutorial(); },
+});
+
+function showTutorialStep(): void {
+  const step = tutorialStepList[tutorialStepIndex];
+  if (!step) { tutorialPanel.hide(); return; }
+  tutorialPanel.show(step.text, !!step.info);
+  // VOICEVOX が接続されていれば WhiteCUL が読み上げる。未接続でも吹き出しで説明する
+  if (game?.settings.voice) speak(step.text, 23, 'ally', 'objective', speechPhase);
+}
+
+function advanceTutorialStep(): void {
+  tutorialStepIndex++;
+  if (tutorialStepIndex >= tutorialStepList.length) {
+    tutorialActive = false;
+    tutorialPanel.hide();
+    return;
+  }
+  showTutorialStep();
+}
+
+/** 盤面の操作で進むステップの完了判定(refresh のたびに呼ぶ) */
+function checkTutorialStep(): void {
+  if (!tutorialActive || !game) return;
+  const step = tutorialStepList[tutorialStepIndex];
+  if (!step || step.info || !step.done) return;
+  if (step.done(game)) advanceTutorialStep();
+}
+
+function stopTutorial(): void {
+  tutorialActive = false;
+  tutorialPanel.hide();
+}
+
+function startTutorial(): void {
+  stopSpeaking();
+  mapData = tutorialMap();
+  mapFileName = 'tutorial';
+  tutorialActive = true;
+  tutorialStepList = tutorialSteps();
+  tutorialStepIndex = 0;
+  const settings: GameSettings = { ...DEFAULT_SETTINGS, theme: 'modern', voice: true, voiceSpeakerAlly: 23 };
+  if (!startGame(settings, true)) { tutorialActive = false; return; }
+  if (!game) return;
+  // 味方空港は最初から所有済みにする(戦闘機をすぐ生産できるように)
+  for (const a of game.airports) a.owner = 'p';
+  cmdEnabled = false; // 案内はチュートリアルパネルで行う(師団長パネルと二重に出さない)
+  game.message = 'チュートリアル開始。WhiteCULの案内に従って進めてください。';
+  centerOnCapital('p');
+  refresh();
+  showTutorialStep();
+}
+
+async function exitTutorial(): Promise<void> {
+  stopTutorial();
+  stopSpeaking();
+  showLoading();
+  await reloadDefaultMap();
+  startGame(DEFAULT_SETTINGS, true);
+}
+
+/** チュートリアル中のターン終了: CPUは動かさず、自軍の次ターンへ進める */
+function tutorialEndTurn(): void {
+  const g = current();
+  settleCaptures(g, 'p');
+  g.turn++;
+  g.gold.p += income(g, 'p');
+  for (const u of g.units) if (u.side === 'p') { u.moved = false; u.acted = false; }
+  resupplyOnOwnedTowns(g, 'p');
+  settleAirUnitsAtTurnStart(g, 'p');
+  g.selected = null;
+  g.reach = null;
+  g.message = `第${g.turn}ターン。`;
+  refresh();
 }
 
 function startGame(settings: GameSettings, fresh = false, skipRefresh = false): boolean {
@@ -318,6 +403,7 @@ function saveNeedsMapFile(data: SaveData): boolean {
 
 /** セーブデータからゲームを開始する */
 async function startFromSave(data: SaveData): Promise<boolean> {
+  stopTutorial();
   if (!(await ensureSaveMap(data))) return false;
   showLoading(); // マップ描画が始まるまで表示し、盤面の初回描画で消える
   if (!startGame(data.settings, false, true)) return false;
@@ -525,6 +611,7 @@ function pickHexmapThen(next: () => void): void {
 }
 
 function newGame(): void {
+  stopTutorial();
   // まず .hexmap を選ばせ(キャンセル時は default.hexmap)、それから設定画面を開く。
   // ゲーム進行中なら、設定カードの外側クリックでキャンセルして元のゲームへ戻れる
   pickHexmapThen(() => {
@@ -901,7 +988,9 @@ function centerOnCapital(side: 'p' | 'e'): void {
 
 function endTurn(): void {
   const g = current();
-  if (g.over || g.busy) return;
+  if (g.busy) return;
+  if (tutorialActive) { tutorialEndTurn(); return; }
+  if (g.over) return;
   hud.closePane('right'); // 自ターン終了で生産ペインは自動で隠す(ピン留め中は除く)
   // 行動を終えた歩兵の占領を確定する(未確定のままターン終了した場合)
   settleCaptures(g, 'p');
@@ -1197,6 +1286,7 @@ const hud = createHud({
         return ok;
       },
       onDelete: (i) => deleteSave(i),
+      onTutorial: () => startTutorial(),
       onNewGame: () => newGame(),
       onClose: () => setBgmScreen(false),
     });
@@ -1461,7 +1551,19 @@ async function boot(): Promise<void> {
     // ユーザーのクリックからでないと開けないため、1件でも選択画面を経由させる
     const entries = listSaves();
     if (entries.length === 0) {
-      startGame(DEFAULT_SETTINGS, true);
+      // 初回起動(セーブなし): チュートリアル / 標準マップ / マップを選ぶ、から選択
+      hideLoading();
+      setBgmScreen(true);
+      const startScreen = document.getElementById('start-screen');
+      if (startScreen) {
+        startScreen.hidden = false;
+        const hide = (): void => { startScreen.hidden = true; setBgmScreen(false); };
+        document.getElementById('start-tutorial')?.addEventListener('click', () => { hide(); startTutorial(); });
+        document.getElementById('start-standard')?.addEventListener('click', () => { hide(); showLoading(); startGame(DEFAULT_SETTINGS, true); });
+        document.getElementById('start-map')?.addEventListener('click', () => { hide(); pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)); });
+      } else {
+        startGame(DEFAULT_SETTINGS, true);
+      }
     } else if (entries.length === 1 && !saveNeedsMapFile(entries[0].data)) {
       if (!(await startFromSave(entries[0].data))) startGame(DEFAULT_SETTINGS, true);
     } else {
@@ -1473,6 +1575,7 @@ async function boot(): Promise<void> {
           return ok;
         },
         onDelete: (i) => deleteSave(i),
+        onTutorial: () => startTutorial(),
         onNewGame: () => pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)),
       });
     }

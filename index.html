@@ -132,6 +132,31 @@
   </div>
   <div id="battle-popup" hidden></div>
 
+  <!-- チュートリアル案内(WhiteCUL立ち絵＋吹き出し) -->
+  <div id="tutorial-panel" hidden>
+    <div id="tutorial-card">
+      <div id="tutorial-bubble"></div>
+      <div id="tutorial-actions">
+        <button id="tutorial-next" type="button">次へ</button>
+        <button id="tutorial-exit" type="button">チュートリアルを終了</button>
+      </div>
+    </div>
+    <img id="tutorial-img" src="portraits/whitecul-normal-closed.png" alt="">
+  </div>
+
+  <!-- 初回起動時の選択画面(セーブデータが無いとき) -->
+  <div id="start-screen" hidden>
+    <div class="settings-card">
+      <h1>ヘックス戦記</h1>
+      <p class="settings-desc">初めての方は、まずチュートリアルで基本を覚えるのがおすすめです。</p>
+      <div class="settings-actions">
+        <button id="start-tutorial" type="button">チュートリアル</button>
+        <button id="start-standard" type="button">標準マップで始める</button>
+        <button id="start-map" type="button">マップを選ぶ</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ゲーム設定画面(開始時と新規ゲーム時に表示) -->
   <div id="save-screen" hidden>
     <div class="settings-card">
@@ -140,6 +165,7 @@
       <p id="save-error" hidden></p>
       <div id="save-list"></div>
       <div class="settings-actions">
+        <button id="save-tutorial" type="button">チュートリアル</button>
         <button id="save-new" type="button">新規ゲーム</button>
         <button id="save-bgm-toggle" type="button">BGMを止める</button>
         <button id="save-close" type="button" hidden>閉じる</button>

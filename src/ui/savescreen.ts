@@ -7,6 +7,7 @@ export interface SaveScreenHandlers {
   onLoad: (index: number) => boolean | Promise<boolean>;
   onDelete: (index: number) => void;
   onNewGame: () => void;
+  onTutorial?: () => void;
   /** 起動時以外(ゲーム中)だけ閉じられるようにする */
   onClose?: () => void;
 }
@@ -73,6 +74,14 @@ export function showSaveScreen(entries: SaveEntry[], handlers: SaveScreenHandler
   };
   render(entries);
 
+  const tutorialBtn = document.getElementById('save-tutorial') as HTMLButtonElement | null;
+  if (tutorialBtn) {
+    tutorialBtn.hidden = !handlers.onTutorial;
+    tutorialBtn.onclick = () => {
+      screen.hidden = true;
+      handlers.onTutorial?.();
+    };
+  }
   newBtn.onclick = () => {
     screen.hidden = true;
     handlers.onNewGame();

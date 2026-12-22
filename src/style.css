@@ -89,6 +89,14 @@ details{font-size:.85rem}
 button.big{width:100%;padding:10px;font-size:1.05rem}
 
 /* セーブ選択画面(settings-screen と同じ全面オーバーレイ。canvas より前面に出す) */
+#start-screen{position:fixed;inset:0;z-index:60;background:rgba(8,12,18,.88);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px}
+#start-screen[hidden]{display:none}
+#tutorial-panel{position:fixed;right:10px;bottom:10px;z-index:40;display:flex;align-items:flex-end;gap:10px;max-width:min(520px,94vw)}
+#tutorial-panel[hidden]{display:none}
+#tutorial-card{background:rgba(255,255,255,.97);color:#1d2733;border-radius:12px;padding:12px 14px;box-shadow:0 3px 12px rgba(0,0,0,.3)}
+#tutorial-bubble{font-size:14px;line-height:1.6}
+#tutorial-actions{display:flex;gap:8px;margin-top:10px}
+#tutorial-img{height:180px;pointer-events:none}
 #save-screen{position:fixed;inset:0;z-index:60;background:rgba(8,12,18,.88);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px}
 #save-screen[hidden]{display:none}
 .save-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #2c3844;font-size:13px}
