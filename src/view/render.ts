@@ -4,7 +4,6 @@ import { inRange } from '../game/rules';
 import { producibleHexKeys, townAt, unitAt } from '../game/state';
 import { getTheme } from '../game/themes';
 import type { Cube, Game, Tile, Unit } from '../game/types';
-import { MAPTEX_DATA } from './maptexData';
 
 /**
  * 要件2: 描画は Phaser(メインスレッド)にアップグレード。
@@ -175,6 +174,8 @@ class BoardScene extends Phaser.Scene {
   /** 写実寄りの市・町・村アイコン画像の層(所有リングの上、ラベルの下) */
   private townIconLayer!: Phaser.GameObjects.Container;
   private townIconSig = '';
+  /** 河川の水面テクスチャスタンプ層(道路より下) */
+  private riverLayer!: Phaser.GameObjects.Container;
   private townLabels: Phaser.GameObjects.Text[] = [];
   private unitLayer!: Phaser.GameObjects.Container;
   private glyphLayer!: Phaser.GameObjects.Container;
@@ -548,11 +549,20 @@ class BoardScene extends Phaser.Scene {
   }
 
   preload(): void {
-    // 写実寄りマップ素材(地形タイル5種×4バリエーション、市・町・村アイコン)。
-    // base64 埋め込み(maptexData.ts)からテクスチャ化する。デコード完了は create 側で待つ
-    for (const [keyName, dataUri] of Object.entries(MAPTEX_DATA)) {
-      if (!this.textures.exists(keyName)) this.textures.addBase64(keyName, dataUri);
+    // 写実寄りマップ素材(public/maptex/ のファイル参照)。
+    // 読めていない場合は従来タイル/アイコン/平坦な河川にフォールバックする
+    const base = import.meta.env.BASE_URL;
+    for (const terrain of ['plain', 'forest', 'mountain', 'water', 'marsh']) {
+      for (let v = 0; v < 4; v++) {
+        const keyName = `maptex_tile_${terrain}_${v}`;
+        if (!this.textures.exists(keyName)) this.load.image(keyName, `${base}maptex/tile_${terrain}_${v}.webp`);
+      }
     }
+    for (const kind of ['city', 'town', 'village']) {
+      const keyName = `maptex_town_${kind}`;
+      if (!this.textures.exists(keyName)) this.load.image(keyName, `${base}maptex/town_${kind}.webp`);
+    }
+    if (!this.textures.exists('maptex_river')) this.load.image('maptex_river', `${base}maptex/river.webp`);
   }
 
   create(): void {
@@ -568,25 +578,12 @@ class BoardScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.tileLayer = this.add.container(0, 0).setDepth(0);
     this.gTerrain = this.add.graphics().setDepth(1);
-    this.gLines = this.add.graphics().setDepth(2);
+    this.riverLayer = this.add.container(0, 0).setDepth(2.1);
+    this.gLines = this.add.graphics().setDepth(2.3); // 道路は河川の上を通る
     this.glyphLayer = this.add.container(0, 0).setDepth(2);
     this.gTowns = this.add.graphics().setDepth(3);
     this.townIconLayer = this.add.container(0, 0).setDepth(3.2);
     this.townIconSig = '';
-    // 写実素材のデコードが終わったら盤面を作り直す(それまでは従来タイル/アイコンで表示)
-    const maptexKeys = Object.keys(MAPTEX_DATA);
-    if (!maptexKeys.every((k) => this.textures.exists(k))) {
-      const onAdd = (keyName: string): void => {
-        if (!keyName.startsWith('maptex_')) return;
-        if (maptexKeys.every((k) => this.textures.exists(k))) {
-          this.textures.off('addtexture', onAdd);
-          this.builtFor = null;
-          this.townIconSig = '';
-          this.refresh();
-        }
-      };
-      this.textures.on('addtexture', onAdd);
-    }
     this.gHighlight = this.add.graphics().setDepth(4);
     this.gPulse = this.add.graphics().setDepth(4);
     this.unitLayer = this.add.container(0, 0).setDepth(5);
@@ -984,7 +981,8 @@ class BoardScene extends Phaser.Scene {
         strokeDashes(curve, size * 0.3, size * 0.24);
       }
     };
-    // 河川: 湿った岸辺+水面+内側の明るさ+流れのハイライトを重ねて写実寄りにする
+    // 河川: 試作画像と同じく、湿った岸辺の上に水面テクスチャを帯状に敷き、流れのハイライトを重ねる
+    this.riverLayer.removeAll(true);
     const drawRiver = (tiles: Cube[]): void => {
       const centers = tiles.map((t) => toPixel(t, size));
       const runs: Pt[][] = [];
@@ -1006,17 +1004,57 @@ class BoardScene extends Phaser.Scene {
         pushPt(i < tiles.length - 1 ? midPt(centers[i], centers[i + 1]) : centers[i]);
       }
       if (run.length >= 2) runs.push(run);
+      const bank = this.add.graphics();
+      const streak = this.add.graphics();
+      this.riverLayer.add(bank);
+      const hasTex = this.textures.exists('maptex_river');
+      let stampIdx = 0;
       for (const pts of runs) {
         const curve = smoothLine(pts);
-        gl.lineStyle(size * 0.44, 0x3a402a, 0.55); // 湿った岸辺
-        strokePts(curve);
-        gl.lineStyle(size * 0.32, 0x2e6da8, 0.95); // 水面
-        strokePts(curve);
-        gl.lineStyle(size * 0.18, 0x4d94c4, 0.55); // 内側の明るさ
-        strokePts(curve);
-        gl.lineStyle(2, 0xffffff, 0.18); // 流れのハイライト(少しずらす)
-        strokePts(curve.map((p) => ({ x: p.x - 2, y: p.y - 1.5 })));
+        // 湿った岸辺(試作: 色(58,64,42)・不透明度0.78・幅0.44、縁はぼかしの代わりに薄い外側を重ねる)
+        bank.lineStyle(size * 0.5, 0x3a402a, 0.3);
+        bank.beginPath(); bank.moveTo(curve[0].x, curve[0].y);
+        for (const p of curve.slice(1)) bank.lineTo(p.x, p.y);
+        bank.strokePath();
+        bank.lineStyle(size * 0.44, 0x3a402a, 0.78);
+        bank.beginPath(); bank.moveTo(curve[0].x, curve[0].y);
+        for (const p of curve.slice(1)) bank.lineTo(p.x, p.y);
+        bank.strokePath();
+        if (hasTex) {
+          // 水面テクスチャの円形スタンプを流れに沿って敷き詰める(帯幅0.32)
+          const step = size * 0.12;
+          let carry = 0;
+          for (let i = 1; i < curve.length; i++) {
+            const a = curve[i - 1];
+            const b = curve[i];
+            const len = Math.hypot(b.x - a.x, b.y - a.y);
+            let d = step - carry;
+            while (d <= len) {
+              const x = a.x + ((b.x - a.x) * d) / len;
+              const y = a.y + ((b.y - a.y) * d) / len;
+              const img = this.add.image(x, y, 'maptex_river');
+              img.setDisplaySize(size * 0.34, size * 0.34);
+              img.setRotation(((stampIdx * 137) % 360) * Math.PI / 180);
+              this.riverLayer.add(img);
+              stampIdx++;
+              d += step;
+            }
+            carry = (carry + len) % step;
+          }
+        } else {
+          // 素材が無い場合の平坦な水面(試作の水面平均色)
+          bank.lineStyle(size * 0.32, 0x26607a, 1);
+          bank.beginPath(); bank.moveTo(curve[0].x, curve[0].y);
+          for (const p of curve.slice(1)) bank.lineTo(p.x, p.y);
+          bank.strokePath();
+        }
+        // 流れのハイライト(試作: 左上へずらし、白・不透明度0.16・幅0.09)
+        streak.lineStyle(size * 0.09, 0xffffff, 0.16);
+        streak.beginPath(); streak.moveTo(curve[0].x - size * 0.07, curve[0].y - size * 0.05);
+        for (const p of curve.slice(1)) streak.lineTo(p.x - size * 0.07, p.y - size * 0.05);
+        streak.strokePath();
       }
+      this.riverLayer.add(streak);
     };
     for (const r of g.rivers) drawRiver(r.tiles);
     // 橋の表示は廃止(2026-12-01 本人の指示)。道路は河川の上をそのまま通る
