@@ -178,6 +178,10 @@ function runWhenIdle(cb: () => void): void {
 
 // ---------- チュートリアル ----------
 let tutorialActive = false;
+/** チュートリアルを呼んだ画面(終了時に戻る先) */
+let tutorialOrigin: 'start' | 'save' = 'start';
+/** チュートリアル開始前の状態(ロード画面から呼んだ場合に復元する) */
+let tutorialSnapshot: { game: Game | null; mapData: MapData; mapFileName: string } | null = null;
 let tutorialStepList: TutorialStep[] = [];
 let tutorialStepIndex = 0;
 const tutorialPanel = createTutorialPanel({
@@ -271,8 +275,7 @@ function showTutorialStep(): void {
 function advanceTutorialStep(): void {
   tutorialStepIndex++;
   if (tutorialStepIndex >= tutorialStepList.length) {
-    tutorialActive = false;
-    tutorialPanel.hide();
+    void exitTutorial();
     return;
   }
   showTutorialStep();
@@ -360,7 +363,9 @@ function stopTutorial(): void {
   tutorialPanel.hide();
 }
 
-function startTutorial(): void {
+function startTutorial(origin: 'start' | 'save' = 'start'): void {
+  tutorialOrigin = origin;
+  tutorialSnapshot = { game, mapData, mapFileName };
   stopSpeaking();
   mapData = tutorialMap();
   mapFileName = 'tutorial';
@@ -388,9 +393,55 @@ function startTutorial(): void {
 async function exitTutorial(): Promise<void> {
   stopTutorial();
   stopSpeaking();
-  showLoading();
-  await reloadDefaultMap();
-  startGame(DEFAULT_SETTINGS, true);
+  // 呼んだ画面へ戻る。開始前の状態があれば復元する
+  if (tutorialSnapshot?.game) {
+    game = tutorialSnapshot.game;
+    mapData = tutorialSnapshot.mapData;
+    mapFileName = tutorialSnapshot.mapFileName;
+    tutorialSnapshot = null;
+    refresh();
+  } else {
+    tutorialSnapshot = null;
+    showLoading();
+    await reloadDefaultMap();
+    startGame(DEFAULT_SETTINGS, true);
+    hideLoading();
+  }
+  if (tutorialOrigin === 'start') {
+    showStartScreen();
+  } else {
+    const entries = listSaves();
+    setBgmScreen(true);
+    showSaveScreen(entries, {
+      onLoad: async (i) => {
+        const ok = await startFromSave(listSaves()[i].data);
+        if (!ok) hideLoading();
+        return ok;
+      },
+      onDelete: (i) => deleteSave(i),
+      onTutorial: () => startTutorial('save'),
+      onNewGame: () => newGame(),
+      onClose: () => setBgmScreen(false),
+    });
+  }
+}
+
+/** 初回起動時の選択画面(チュートリアル / 標準マップ / マップを選ぶ) */
+function showStartScreen(): void {
+  hideLoading();
+  setBgmScreen(true);
+  const startScreen = document.getElementById('start-screen');
+  if (!startScreen) { startGame(DEFAULT_SETTINGS, true); return; }
+  startScreen.hidden = false;
+  const hide = (): void => { startScreen.hidden = true; setBgmScreen(false); };
+  const btn = (id: string): HTMLButtonElement | null =>
+    document.getElementById(id) as HTMLButtonElement | null;
+  const tut = btn('start-tutorial');
+  if (tut) tut.onclick = () => { hide(); startTutorial('start'); };
+  const std = btn('start-standard');
+  if (std) std.onclick = () => { hide(); showLoading(); startGame(DEFAULT_SETTINGS, true); };
+  const map = btn('start-map');
+  if (map) map.onclick = () => { hide(); pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)); };
 }
 
 /** チュートリアル中のターン終了: CPUは動かさず、自軍の次ターンへ進める */
@@ -1436,7 +1487,7 @@ const hud = createHud({
         return ok;
       },
       onDelete: (i) => deleteSave(i),
-      onTutorial: () => startTutorial(),
+      onTutorial: () => startTutorial('save'),
       onNewGame: () => newGame(),
       onClose: () => setBgmScreen(false),
     });
@@ -1701,19 +1752,7 @@ async function boot(): Promise<void> {
     // ユーザーのクリックからでないと開けないため、1件でも選択画面を経由させる
     const entries = listSaves();
     if (entries.length === 0) {
-      // 初回起動(セーブなし): チュートリアル / 標準マップ / マップを選ぶ、から選択
-      hideLoading();
-      setBgmScreen(true);
-      const startScreen = document.getElementById('start-screen');
-      if (startScreen) {
-        startScreen.hidden = false;
-        const hide = (): void => { startScreen.hidden = true; setBgmScreen(false); };
-        document.getElementById('start-tutorial')?.addEventListener('click', () => { hide(); startTutorial(); });
-        document.getElementById('start-standard')?.addEventListener('click', () => { hide(); showLoading(); startGame(DEFAULT_SETTINGS, true); });
-        document.getElementById('start-map')?.addEventListener('click', () => { hide(); pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)); });
-      } else {
-        startGame(DEFAULT_SETTINGS, true);
-      }
+      showStartScreen();
     } else if (entries.length === 1 && !saveNeedsMapFile(entries[0].data)) {
       if (!(await startFromSave(entries[0].data))) startGame(DEFAULT_SETTINGS, true);
     } else {
@@ -1725,7 +1764,7 @@ async function boot(): Promise<void> {
           return ok;
         },
         onDelete: (i) => deleteSave(i),
-        onTutorial: () => startTutorial(),
+        onTutorial: () => startTutorial('save'),
         onNewGame: () => pickHexmapThen(() => startGame(DEFAULT_SETTINGS, true)),
       });
     }
