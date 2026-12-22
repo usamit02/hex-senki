@@ -193,7 +193,30 @@ function showTutorialStep(): void {
   if (game?.settings.voice) speak(step.text, 23, 'ally', 'objective', speechPhase);
   if (step.auto && game) {
     const g = game;
-    void step.auto(g, refresh);
+    void step.auto(g, {
+      refresh,
+      attackWithDialog: async (attacker, defender) => {
+        const f = forecastBattle(g, attacker, defender);
+        if (!f) { attack(g, attacker, defender); return; }
+        const canAnimate = canPlayBattleScene(g, attacker, defender);
+        let choice = await confirmAttack(g, attacker, defender, f, { animation: canAnimate });
+        while (choice === 'cancel') {
+          choice = await confirmAttack(g, attacker, defender, f, { animation: canAnimate });
+        }
+        const params = choice === 'animation' ? buildBattleParams(g, attacker, defender, f) : null;
+        attack(g, attacker, defender);
+        g.selected = null;
+        g.reach = null;
+        if (params) {
+          g.pendingFx = null;
+          refresh();
+          await playBattleScene(params, {
+            onStart: () => { bgmSuspend(); stopSpeaking(); },
+            onEnd: () => bgmResume(),
+          });
+        }
+      },
+    });
   }
 }
 
@@ -230,6 +253,14 @@ function checkTutorialStep(): void {
       }, 3000);
       return;
     }
+  }
+  // 中間の町へ降車したら、ターン終了を押さなくても自動でターンを進めて占領を確定する
+  const town = game.towns.find((t) => t.name === '中間の町');
+  const inf = game.units.find((u) => u.side === 'p' && u.kind === 'ground_infantry' && u.hp > 0 && !u.carriedBy);
+  if (town && town.owner !== 'p' && inf
+    && inf.x === town.at.x && inf.y === town.at.y && inf.z === town.at.z) {
+    tutorialEndTurn();
+    return;
   }
   if (step.done(game)) advanceTutorialStep();
 }

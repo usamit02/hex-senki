@@ -72,7 +72,11 @@ export interface TutorialStep {
   /** 操作ステップの完了判定 */
   done?: (g: Game) => boolean;
   /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
-  auto?: (g: Game, refresh: () => void) => Promise<void>;
+  auto?: (g: Game, hooks: {
+    refresh: () => void;
+    /** 攻撃ダイアログ(OK/アニメーション)を出してから攻撃する */
+    attackWithDialog: (attacker: Unit, defender: Unit) => Promise<void>;
+  }) => Promise<void>;
 }
 
 const has = (g: Game, kind: string): boolean =>
@@ -109,8 +113,12 @@ export function tutorialSteps(): TutorialStep[] {
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   /** 生産→移動→攻撃を、間を置いて順に表示する */
   const autoAttack = async (
-    g: Game, refresh: () => void, kind: string, targetKind: string, moveTo: [number, number],
+    g: Game,
+    hooks: { refresh: () => void; attackWithDialog: (a: Unit, d: Unit) => Promise<void> },
+    kind: string, targetKind: string, moveTo: [number, number],
+    withDialog = false,
   ): Promise<void> => {
+    const refresh = hooks.refresh;
     const u = autoProduce(g, kind);
     const target = findE(g, targetKind);
     const t = tile(g, moveTo[0], moveTo[1]);
@@ -122,7 +130,11 @@ export function tutorialSteps(): TutorialStep[] {
     refresh();
     await sleep(1100);
     u.moved = false;
-    attack(g, u, target);
+    if (withDialog) {
+      await hooks.attackWithDialog(u, target);
+    } else {
+      attack(g, u, target);
+    }
     refresh();
   };
   return [
@@ -145,17 +157,30 @@ export function tutorialSteps(): TutorialStep[] {
     {
       info: true,
       text: 'いいね! 戦闘機は戦車に強い。でも対空ミサイルには弱いんだ。次は戦車の出番だよ。戦車を生産して、敵の対空ミサイルを攻撃するね。戦車の主砲は対空ミサイルに1.5倍だよ。',
-      auto: (g, refresh) => autoAttack(g, refresh, 'ground_tank', 'ground_sam', [62, 66]),
+      auto: (g, hooks) => autoAttack(g, hooks, 'ground_tank', 'ground_sam', [62, 66], true),
+    },
+    {
+      text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。味方首都か、その隣のヘックスから「対空ミサイル」を生産してみて。',
+      done: (g) => has(g, 'ground_sam'),
     },
     {
       info: true,
-      text: '戦車は対空ミサイルに強いんだ。最後は対空ミサイルだよ。生産して、敵の戦闘機を射程2〜5ヘックスから攻撃するね。対空ミサイルは航空機に1.8倍。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃ったよ。',
-      auto: (g, refresh) => autoAttack(g, refresh, 'ground_sam', 'air_jet', [61, 62]),
+      text: '生産した対空ミサイルが動けるよう、ターンを進めておくね。対空ミサイルは航空機に1.8倍だよ。',
+      auto: async (g, hooks) => {
+        g.turn++;
+        for (const u of g.units) if (u.side === 'p') { u.moved = false; u.acted = false; }
+        hooks.refresh();
+      },
+    },
+    {
+      text: '対空ミサイルをクリックして、敵の戦闘機が射程(2〜5ヘックス)に入る位置から攻撃してみて。隣接すると撃てないから注意してね。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃うよ。',
+      done: (g) => enemyDamaged(g, 'air_jet'),
     },
     {
       info: true,
       text: '3すくみはバッチリだね! 次は都市の占領だよ。占領できるのは歩兵だけ。トラックと歩兵を生産するから、ここからは自分で運んでみてね。',
-      auto: async (g, refresh) => {
+      auto: async (g, hooks) => {
+        const refresh = hooks.refresh;
         autoProduce(g, 'ground_truck');
         refresh();
         await sleep(700);
@@ -170,7 +195,8 @@ export function tutorialSteps(): TutorialStep[] {
     {
       info: true,
       text: '中間の町を占領できたね! 占領した都市からは毎ターン収入が入るよ。最後に、歩兵をもう一度トラックに乗せて敵首都まで運び、占領するね。首都を取れば勝ちだよ。',
-      auto: async (g, refresh) => {
+      auto: async (g, hooks) => {
+        const refresh = hooks.refresh;
         const truck = findP(g, 'ground_truck');
         const inf = findP(g, 'ground_infantry');
         if (!truck || !inf) return;
