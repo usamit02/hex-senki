@@ -89,8 +89,19 @@ export interface TutorialStep {
 
 const has = (g: Game, kind: string): boolean =>
   g.units.some((u) => u.side === 'p' && u.kind === kind && u.hp > 0);
-const enemyDamaged = (g: Game, kind: string): boolean =>
-  g.units.some((u) => u.side === 'e' && u.kind === kind && u.hp < g.defs[kind].hp);
+/**
+ * 対象の敵が「このステップ開始時点より」ダメージを受けたら完了。
+ * 以前のステップで既に傷ついていても、表示直後に誤って進まないようにする。
+ */
+const enemyDamagedFromNow = (kind: string): ((g: Game) => boolean) => {
+  let baseline: number | null = null;
+  return (g: Game): boolean => {
+    const u = g.units.find((x) => x.side === 'e' && x.kind === kind);
+    if (!u) return baseline !== null;
+    if (baseline === null) baseline = u.hp;
+    return u.hp < baseline;
+  };
+};
 
 export function tutorialSteps(): TutorialStep[] {
   const tile = (g: Game, col: number, row: number): Tile | undefined =>
@@ -137,7 +148,7 @@ export function tutorialSteps(): TutorialStep[] {
       focusKind: 'air_jet',
       text: '戦闘機をクリックして、敵の戦車の隣まで移動し、戦車をクリックして攻撃してみて。攻撃の確認が出たら「アニメーション」を押すと戦闘画面が見られるよ。戦闘機のミサイルは戦車に1.5倍のダメージだよ。',
       watchKinds: ['air_jet'],
-      done: (g) => enemyDamaged(g, 'ground_tank'),
+      done: enemyDamagedFromNow('ground_tank'),
     },
     {
       info: true,
@@ -190,7 +201,7 @@ export function tutorialSteps(): TutorialStep[] {
       ensureEnemyJet: true,
       text: '対空ミサイルをクリックして、敵の戦闘機が射程(2〜5ヘックス)に入る位置から攻撃してみて。隣接すると撃てないから注意してね。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃うよ。',
       watchKinds: ['ground_sam'],
-      done: (g) => enemyDamaged(g, 'air_jet'),
+      done: enemyDamagedFromNow('air_jet'),
     },
     {
       info: true,
