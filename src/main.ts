@@ -188,6 +188,16 @@ const tutorialPanel = createTutorialPanel({
 function showTutorialStep(): void {
   const step = tutorialStepList[tutorialStepIndex];
   if (!step) { tutorialPanel.hide(); return; }
+  if (step.focusKind && game) {
+    const u = game.units.find((x) => x.side === 'p' && x.kind === step.focusKind && x.hp > 0 && !x.carriedBy);
+    if (u) {
+      game.selected = u;
+      game.selectedHex = tileAt(game, u) ?? null;
+      game.reach = u.moved ? null : reachable(game, u);
+      renderer.centerOnTile(u);
+      refresh();
+    }
+  }
   tutorialPanel.show(step.text, !!step.info);
   // VOICEVOX が接続されていれば WhiteCUL が読み上げる。未接続でも吹き出しで説明する
   if (game?.settings.voice) speak(step.text, 23, 'ally', 'objective', speechPhase);
@@ -231,6 +241,7 @@ function advanceTutorialStep(): void {
 }
 
 /** 盤面の操作で進むステップの完了判定(refresh のたびに呼ぶ) */
+let tutorialRecovering = false;
 function checkTutorialStep(): void {
   if (!tutorialActive || !game) return;
   const step = tutorialStepList[tutorialStepIndex];
@@ -262,7 +273,26 @@ function checkTutorialStep(): void {
     tutorialEndTurn();
     return;
   }
-  if (step.done(game)) advanceTutorialStep();
+  if (step.done(game)) { advanceTutorialStep(); return; }
+  // 目的を果たせず対象ユニットを行動済みにしてしまったら、ツッコミを入れて
+  // 自動でターンを進め、もう一度動けるようにする
+  if (step.watchKinds && !tutorialRecovering) {
+    const stuck = game.units.some(
+      (u) => u.side === 'p' && step.watchKinds!.includes(u.kind) && u.hp > 0 && u.acted && !u.carriedBy,
+    );
+    if (stuck) {
+      tutorialRecovering = true;
+      const line = 'あれ、目的を果たす前に行動済みになっちゃったね。ターンを進めて、もう一度動けるようにするよ。';
+      tutorialPanel.show(line, false);
+      if (game.settings.voice) speak(line, 23, 'ally', 'objective', speechPhase);
+      window.setTimeout(() => {
+        tutorialRecovering = false;
+        if (!tutorialActive) return;
+        tutorialEndTurn();
+        showTutorialStep();
+      }, 3000);
+    }
+  }
 }
 
 function stopTutorial(): void {

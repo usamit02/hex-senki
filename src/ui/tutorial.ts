@@ -71,6 +71,10 @@ export interface TutorialStep {
   info?: boolean;
   /** 操作ステップの完了判定 */
   done?: (g: Game) => boolean;
+  /** 表示時に選択してカーソル(カメラ)を合わせる味方ユニット種別 */
+  focusKind?: string;
+  /** この種別のユニットが目的を果たさず行動済みになったら、ツッコミ+自動ターン終了で回復する */
+  watchKinds?: string[];
   /** 説明ステップ表示時に自動で実行する実演(生産・移動・攻撃など) */
   auto?: (g: Game, hooks: {
     refresh: () => void;
@@ -152,6 +156,7 @@ export function tutorialSteps(): TutorialStep[] {
     },
     {
       text: '戦闘機をクリックして、敵の戦車の隣まで移動し、戦車をクリックして攻撃してみて。攻撃の確認が出たら「アニメーション」を押すと戦闘画面が見られるよ。戦闘機のミサイルは戦車に1.5倍のダメージだよ。',
+      watchKinds: ['air_jet'],
       done: (g) => enemyDamaged(g, 'ground_tank'),
     },
     {
@@ -174,6 +179,7 @@ export function tutorialSteps(): TutorialStep[] {
     },
     {
       text: '対空ミサイルをクリックして、敵の戦闘機が射程(2〜5ヘックス)に入る位置から攻撃してみて。隣接すると撃てないから注意してね。これで「戦闘機→戦車→対空ミサイル→戦闘機」の3すくみが揃うよ。',
+      watchKinds: ['ground_sam'],
       done: (g) => enemyDamaged(g, 'air_jet'),
     },
     {
@@ -189,6 +195,8 @@ export function tutorialSteps(): TutorialStep[] {
       },
     },
     {
+      focusKind: 'ground_infantry',
+      watchKinds: ['ground_truck', 'ground_infantry'],
       text: '歩兵をクリックしてトラックのヘックスをクリックすると搭乗できるよ。トラックを「中間の町」の隣まで移動して、町のヘックスをクリックして歩兵を降車させ、占領してみて。',
       done: (g) => g.towns.find((t) => t.name === '中間の町')?.owner === 'p',
     },
