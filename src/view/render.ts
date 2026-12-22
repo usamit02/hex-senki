@@ -1188,7 +1188,7 @@ class BoardScene extends Phaser.Scene {
           if (this.textures.exists('maptex_airport')) {
             for (const airport of g.airports) {
               const { x, y } = toPixel(airport.at, size);
-              const img = this.add.image(x, y + size * 0.08, 'maptex_airport');
+              const img = this.add.image(x, y - size * 0.24, 'maptex_airport');
               img.setDisplaySize(size * 1.6, size * 1.6);
               this.townIconLayer.add(img);
             }
